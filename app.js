@@ -102,6 +102,8 @@
     delete S.player.prog; delete S.player.alloc; delete S.player.pts;
   }
   S.inv = S.inv || []; S.equip = S.equip || { weapon: null, armor: null, acc: null };
+  S.dev = Object.assign({ on: false, infRes: false, noLock: false, god: false, instant: false }, S.dev || {});
+  const DEV = () => S.dev.on ? S.dev : {};
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage full — export a backup', 'red'); } };
   function log(text) { S.log.unshift({ t: Date.now(), text }); S.log.length = Math.min(S.log.length, 60); }
 
@@ -303,22 +305,32 @@
   let motes = [];
   function sizeCanvases() {
     MW = innerWidth; MH = innerHeight;
-    for (const c of [mana, fxC]) { c.width = MW * DPR; c.height = MH * DPR; c.style.width = MW + 'px'; c.style.height = MH + 'px'; }
-    mctx.setTransform(DPR, 0, 0, DPR, 0, 0); fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    motes = Array.from({ length: Math.round(MW * MH / 9000) }, () => mote(true));
+    // ambient particles are soft blobs: 1x resolution is indistinguishable and ~9x cheaper on a 3x phone
+    mana.width = MW; mana.height = MH; mana.style.width = MW + 'px'; mana.style.height = MH + 'px';
+    fxC.width = MW * DPR; fxC.height = MH * DPR; fxC.style.width = MW + 'px'; fxC.style.height = MH + 'px';
+    fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    motes = Array.from({ length: Math.round(MW * MH / 16000) }, () => mote(true));
   }
   function mote(init) {
     return { x: Math.random() * MW, y: init ? Math.random() * MH : MH + 10, r: 0.6 + Math.random() * 2.2, vy: 0.15 + Math.random() * 0.45, ph: Math.random() * 6.28, a: 0.15 + Math.random() * 0.5 };
   }
   let manaOn = true;
+  let manaLast = 0, manaRaf = 0;
+  const manaActive = () => manaOn && !S.settings.saver && !document.hidden;
+  function wakeMana() { if (!manaRaf && manaActive()) manaRaf = requestAnimationFrame(manaLoop); }
   function manaLoop(t) {
-    if (manaOn) {
+    manaRaf = 0;
+    if (!manaActive()) { mctx.clearRect(0, 0, MW, MH); return; }   // sleep: no frames scheduled at all
+    manaRaf = requestAnimationFrame(manaLoop);
+    if (t - manaLast < 33) return;                                    // cap at ~30fps
+    const dt = Math.min(3, (t - manaLast) / 16.7); manaLast = t;
+    {
       manaHue += (manaHueTarget - manaHue) * 0.03;
       mctx.clearRect(0, 0, MW, MH);
       mctx.globalCompositeOperation = 'lighter';
       mctx.filter = 'none';
       for (const m of motes) {
-        m.y -= m.vy; m.x += Math.sin(t / 1600 + m.ph) * 0.25;
+        m.y -= m.vy * dt; m.x += Math.sin(t / 1600 + m.ph) * 0.25 * dt;
         if (m.y < -10) Object.assign(m, mote(false));
         const a = m.a * (0.6 + 0.4 * Math.sin(t / 700 + m.ph));
         mctx.globalAlpha = a;
@@ -327,7 +339,6 @@
       }
       mctx.globalAlpha = 1; mctx.globalCompositeOperation = 'source-over';
     }
-    requestAnimationFrame(manaLoop);
   }
   const tintCache = {};
   function tinted(h) {
@@ -337,7 +348,7 @@
     x.globalCompositeOperation = 'source-in'; x.fillStyle = `hsl(${h},100%,70%)`; x.fillRect(0, 0, 32, 32);
     return (tintCache[h] = c);
   }
-  document.addEventListener('visibilitychange', () => { manaOn = !document.hidden; if (!document.hidden) { rollover(); renderAll(); } });
+  document.addEventListener('visibilitychange', () => { manaOn = !document.hidden; if (!document.hidden) { rollover(); renderAll(); wakeMana(); } });
 
   /* ---------------- FX particles ---------------- */
   const fxC = $('#fx'), fctx = fxC.getContext('2d');
@@ -724,6 +735,7 @@
     const C = 2 * Math.PI * 36, frac = tq.length ? dn / tq.length : 0;
     scr('status').innerHTML = `
       <div class="vista">${A.vista(today())}<div class="stamp">DAY ${day} · ${today().replace(/-/g, '.')}</div>
+        ${S.dev.on ? '<button class="devchip" data-act="dev">DEV</button>' : ''}
         <button class="gear" data-act="settings" aria-label="Settings"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button></div>
       <div class="hero">
         <div class="sys">
@@ -940,7 +952,7 @@
     $$('[data-timer]').forEach((el) => (el.textContent = t));
   }
   setInterval(() => {
-    tickTimers();
+    if (!document.hidden && $$('.screen.on [data-timer]').length) tickTimers();
     if (S.awakened && S.lastDay < today()) { rollover(); renderAll(); }
   }, 1000);
 
@@ -1102,28 +1114,101 @@
       <div class="field"><span class="label">Player name</span><input class="inp" id="f-name" maxlength="24" value="${esc(S.player.name)}"></div>
       <div class="field"><span class="label">Feedback</span><div class="seg" data-seg="fb" data-multi="1">
         <button type="button" data-v="sound" class="${S.settings.sound ? 'on' : ''}">♪ Sound</button>
-        <button type="button" data-v="haptics" class="${S.settings.haptics ? 'on' : ''}">≋ Haptics</button></div>
-        <div class="hint">Haptics need iOS 18 or later.</div></div>
+        <button type="button" data-v="haptics" class="${S.settings.haptics ? 'on' : ''}">≋ Haptics</button>
+        <button type="button" data-v="saver" class="${S.settings.saver ? 'on' : ''}">⚡ Battery saver</button></div>
+        <div class="hint">Haptics need iOS 18+. Battery saver turns off background particles and idle animations.</div></div>
+      <div class="field"><span class="label">Developer</span><div class="seg" data-seg="dv" data-multi="1">
+        <button type="button" data-v="dev" class="${S.dev.on ? 'on' : ''}" style="--c:#ff5ad8">⌘ Developer mode</button></div>
+        ${S.dev.on ? `<button class="btn block" id="f-devtools" style="margin-top:10px;border-color:#ff5ad8;box-shadow:0 0 14px rgba(255,90,216,.35)">Open dev tools</button>` : `<div class="hint">Testing tools: infinite Resolve, skip level locks, god mode, grant items…</div>`}</div>
       <div class="field"><span class="label">Your data (stored only on this device)</span>
         <div class="row"><button class="btn ghost" id="f-exp">Export backup</button><button class="btn ghost" id="f-imp">Import</button></div></div>
       <button class="btn block" id="f-save">Save</button>
       <div style="height:22px"></div>
       <button class="hold" id="f-reset" style="border-color:var(--red);box-shadow:0 0 12px rgba(255,59,92,.3);font-size:12px;letter-spacing:.25em"><div class="fill" style="background:rgba(255,59,92,.6)"></div><span>HOLD TO ERASE EVERYTHING</span></button>
-      <div class="mono dim" style="font-size:11px;text-align:center;margin-top:14px">THE SYSTEM · offline · v1.0</div>
+      <div class="mono dim" style="font-size:11px;text-align:center;margin-top:14px">THE SYSTEM · offline · v4</div>
     </div>`);
     bindSegs(sheet);
     $('#f-save').onclick = () => {
       S.player.name = $('#f-name').value.trim() || S.player.name;
-      const fb = segVals(sheet, 'fb'); S.settings.sound = fb.includes('sound'); S.settings.haptics = fb.includes('haptics');
-      save(); closeSheet(); renderAll();
+      const fb = segVals(sheet, 'fb'); S.settings.sound = fb.includes('sound'); S.settings.haptics = fb.includes('haptics'); S.settings.saver = fb.includes('saver');
+      S.dev.on = segVals(sheet, 'dv').includes('dev');
+      applySaver(); save(); closeSheet(); renderAll();
     };
     $('#f-exp').onclick = exportData;
+    const dvb = $('#f-devtools'); if (dvb) dvb.onclick = () => { closeSheet(); setTimeout(devSheet, 300); };
     $('#f-imp').onclick = () => $('#importer').click();
     const rb = $('#f-reset'), fill = rb.querySelector('.fill'); let t0, raf;
     const tk = (t) => { if (!t0) t0 = t; const p = (t - t0) / 2200; fill.style.width = Math.min(1, p) * 100 + '%'; if (p >= 1) { localStorage.removeItem(KEY); location.reload(); return; } raf = requestAnimationFrame(tk); };
     rb.addEventListener('pointerdown', (e) => { e.preventDefault(); t0 = 0; raf = requestAnimationFrame(tk); haptic(); });
     const st = () => { cancelAnimationFrame(raf); fill.style.width = 0; };
     rb.addEventListener('pointerup', st); rb.addEventListener('pointerleave', st); rb.addEventListener('pointercancel', st);
+  }
+  function applySaver() { document.body.classList.toggle('saver', !!S.settings.saver); wakeMana(); }
+  function devSheet() {
+    const st = S.story, L = levelInfo().L;
+    const chOpts = ST.CHAPTERS.map((c) => `<button type="button" data-ch="${c.id}">${c.id === 'P' ? 'Pro' : c.id === 'E' ? 'Epi' : 'Ch' + c.id}</button>`).join('');
+    openSheet(`<div class="sys" style="margin:0;--line:rgba(255,90,216,.6);--cyan:#ff5ad8">
+      ${head('DEV TOOLS', `LV ${L} · ${S.player.gold}G`, '⌘')}
+      <div class="field"><span class="label">Cheats</span><div class="seg" data-seg="dt" data-multi="1">
+        <button type="button" data-v="infRes" class="${S.dev.infRes ? 'on' : ''}">∞ Resolve</button>
+        <button type="button" data-v="noLock" class="${S.dev.noLock ? 'on' : ''}">Skip level locks</button>
+        <button type="button" data-v="god" class="${S.dev.god ? 'on' : ''}">God mode</button>
+        <button type="button" data-v="instant" class="${S.dev.instant ? 'on' : ''}">Instant text</button></div>
+        <div class="hint">God mode: you take no damage and deal ×5.</div></div>
+      <div class="field"><span class="label">Progress</span><div class="devgrid">
+        <button data-d="lv1">+1 level</button><button data-d="lv5">+5 levels</button><button data-d="gold">+1000 gold</button>
+        <button data-d="stats">+100 all stats</button><button data-d="resolve">+10 Resolve</button><button data-d="quests">Clear today's quests</button></div></div>
+      <div class="field"><span class="label">Items</span><div class="devgrid">
+        <button data-d="gear">Random gear</button><button data-d="legend">Legendary gear</button><button data-d="cons">Consumables ×3</button>
+        <button data-d="keys">Gate keys E–S</button><button data-d="storyitems">All story items</button><button data-d="clearbag">Empty bag</button></div></div>
+      <div class="field"><span class="label">Gates & army</span><div class="devgrid">
+        <button data-d="gates">Spawn E–S gates</button><button data-d="shade">Bind a shade now</button><button data-d="essence">+2 essence</button></div></div>
+      <div class="field"><span class="label">Story</span>
+        <div class="seg" id="dv-ch">${chOpts}</div>
+        <div class="devgrid" style="margin-top:8px">
+          <button data-d="dread+">Dread +1 (${st.dread})</button><button data-d="dread-">Dread −1</button><button data-d="hollow">Trigger Hollow Hour</button>
+          <button data-d="bond+">All bonds +2</button><button data-d="bond-">All bonds −2</button><button data-d="storyreset">Reset story</button></div></div>
+      <div class="field"><span class="label">Time</span><div class="devgrid">
+        <button data-d="missday">Simulate missed day</button><button data-d="perfect">Simulate perfect day</button><button data-d="reawaken">Replay onboarding</button></div>
+        <div class="hint">Missed day rolls back the calendar one day so tonight's penalty runs now.</div></div>
+      <button class="btn block" id="dv-done" style="border-color:#ff5ad8">Done</button>
+    </div>`);
+    bindSegs(sheet);
+    $('[data-seg=dt]', sheet).addEventListener('segchange', () => { const v = segVals(sheet, 'dt'); for (const k of ['infRes', 'noLock', 'god', 'instant']) S.dev[k] = v.includes(k); save(); renderStory(); updateDots(); });
+    $('#dv-done').onclick = () => { closeSheet(); renderAll(); };
+    $$('#dv-ch [data-ch]', sheet).forEach((b) => b.onclick = () => {
+      const i = ST.CHAPTERS.findIndex((c) => c.id === b.dataset.ch);
+      st.done = ST.CHAPTERS.slice(0, i).map((c) => c.id); st.node = ST.CHAPTERS[i].start; st.paid = null; st.applied = {};
+      save(); renderAll(); toast(`Story → ${ST.CHAPTERS[i].n}`); haptic();
+    });
+    sheet.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => {
+      const d = b.dataset.d, at = centerOf(b); sfx.tap(); haptic();
+      const lvTo = (n) => { let x = 0; for (let k = 1; k < n; k++) x += need(k); return x; };
+      if (d === 'lv1' || d === 'lv5') { const tgt = levelInfo().L + (d === 'lv1' ? 1 : 5); gain(lvTo(tgt) - S.player.totalXp, 0, null, at); }
+      if (d === 'gold') { S.player.gold += 1000; floatText(at[0], at[1], '+1000G', '#ffcc4d'); }
+      if (d === 'stats') STATS.forEach((s) => gain(0, 0, s, null, 100));
+      if (d === 'resolve') addResolve(10);
+      if (d === 'quests') todayQuests().filter((q) => !q.done[today()]).forEach((q) => toggleQuest(q.id, null));
+      if (d === 'gear') lootBanner(genGear(rankOf(levelInfo().L)));
+      if (d === 'legend') lootBanner(genGear(rankOf(levelInfo().L), 3));
+      if (d === 'cons') ['heal', 'tonic', 'shard', 'crystal'].forEach((k) => addItem(k, 3));
+      if (d === 'keys') RANKS.forEach((r) => addItem('key', 1, { rank: r }));
+      if (d === 'storyitems') Object.keys(ST.ITEMS || {}).forEach((k) => { if (!has(k)) addItem(k, 1); });
+      if (d === 'clearbag') { S.inv = []; S.equip = { weapon: null, armor: null, acc: null }; }
+      if (d === 'gates') RANKS.forEach((r) => S.gates.push({ id: rid(), name: `Test ${r}-gate`, rank: r, stat: STATS[RANKS.indexOf(r) % 5], due: null, created: today(), cleared: null, seed: (Math.random() * 2 ** 31) | 0 }));
+      if (d === 'shade') { S.pending.push({ seed: (Math.random() * 2 ** 31) | 0, rank: RANKS[Math.floor(Math.random() * 6)], source: 'Dev tools' }); closeSheet(); setTimeout(bindCeremony, 300); }
+      if (d === 'essence') { S.essence += 2; while (S.essence >= ESS_NEED) { S.essence -= ESS_NEED; S.pending.push({ seed: (Math.random() * 2 ** 31) | 0, rank: 'C', source: 'Dev tools' }); } }
+      if (d === 'dread+') st.dread = Math.min(5, st.dread + 1);
+      if (d === 'dread-') st.dread = Math.max(0, st.dread - 1);
+      if (d === 'hollow') { st.dread = 3; closeSheet(); setTimeout(() => { go('story'); openStory(); }, 300); }
+      if (d === 'bond+' || d === 'bond-') BOND_KEYS.forEach((k) => { st.met[k] = 1; st.aff[k] = clamp((st.aff[k] || 0) + (d === 'bond+' ? 2 : -2), -5, 10); });
+      if (d === 'storyreset') S.story = freshStory();
+      if (d === 'missday') { S.lastDay = addDays(today(), -1); S.quests.forEach((q) => { if (q.created >= today()) q.created = addDays(today(), -1); delete q.done[addDays(today(), -1)]; }); closeSheet(); setTimeout(() => { rollover(); renderAll(); }, 300); }
+      if (d === 'perfect') { todayQuests().filter((q) => !q.done[today()]).forEach((q) => toggleQuest(q.id, null)); }
+      if (d === 'reawaken') { S.awakened = false; save(); location.reload(); return; }
+      save(); renderAll();
+      if (sheet.classList.contains('on') && !['shade', 'hollow', 'missday'].includes(d)) { const y = sheet.scrollTop; devSheet(); sheet.scrollTop = y; }
+    });
   }
   async function exportData() {
     const blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' });
@@ -1175,6 +1260,7 @@
     else if (act === 'equip') { S.player.title = t.dataset.t; save(); renderAll(); toast(`Title equipped: ${esc(t.dataset.t)}`, 'gold'); haptic(); }
     else if (act === 'titlehint') toast(`Locked — ${esc(t.dataset.t)}`);
     else if (act === 'settings') settingsSheet();
+    else if (act === 'dev') devSheet();
     else if (act === 'tab') go(t.dataset.tab);
     else if (act === 'bag') { go('shop'); }
     else if (act === 'item') itemSheet(t.dataset.id);
@@ -1311,14 +1397,14 @@
     if (kind === 'char') return A.portrait(ST.CAST[a]);
     if (kind === 'lantern') return A.lantern();
     if (kind === 'gate') return `<div class="rd-gate">${A.gatePortal(+b || 1, a || 'C', { live: true })}</div>`;
-    if (kind === 'hollow') return `<div class="rd-gate" style="background:#000">${A.shadeSVG(A.hashStr(pname()), 'S').svg}</div>`;
+    if (kind === 'hollow') return `<div class="rd-gate" style="background:#000">${A.enemy('hollow')}</div>`;
     return A.vista('story-' + (a || 'x'));
   }
   const enemyPortraitDef = { enforcer: { seed: 2203, color: '#ff5c5c', hair: 'short', acc: 'scar' } };
   function enemyArt(e) {
-    if (e.who) return A.portrait(ST.CAST[e.who] || enemyPortraitDef[e.who], { hostile: true });
-    if (e.mirror) return A.shadeSVG(A.hashStr(pname()), 'S').svg;
-    return A.shadeSVG(e.seed, e.rank).svg;
+    if (e.who) return A.portrait(ST.CAST[e.who] || enemyPortraitDef[e.who], { hostile: true, key: e.who });
+    const key = Object.keys(ST.ENEMIES).find((k) => ST.ENEMIES[k] === e.base) || e.key;
+    return A.enemy(key) || A.shadeSVG(e.seed || 1, e.rank).svg;
   }
 
   const chapterOf = (node) => ST.CHAPTERS.find((c) => c.id === (ST.SCENES[node] || {}).ch);
@@ -1326,8 +1412,8 @@
     const st = S.story;
     if (st.node === 'END') return { done: true };
     const ch = chapterOf(st.node);
-    if (ch && levelInfo().L < ch.minLv) return { why: `Reach Lv ${ch.minLv} to continue`, lv: ch.minLv };
-    if (st.paid !== st.node && st.resolve < SCENE_COST) return { why: `Need ${SCENE_COST - st.resolve} more Resolve — complete quests or gates` };
+    if (ch && levelInfo().L < ch.minLv && !DEV().noLock) return { why: `Reach Lv ${ch.minLv} to continue`, lv: ch.minLv };
+    if (st.paid !== st.node && st.resolve < SCENE_COST && !DEV().infRes) return { why: `Need ${SCENE_COST - st.resolve} more Resolve — complete quests or gates` };
     return null;
   }
   function addResolve(n) { S.story.resolve = Math.max(0, S.story.resolve + n); }
@@ -1380,13 +1466,13 @@
     if (st.node !== 'hollow' && st.dread >= 3 && !ST.SCENES[st.node].back) { st.ret = st.node; st.node = 'hollow'; }
     const lock = storyLock();
     if (lock) { toast(lock.why || 'Act I complete'); return; }
-    if (st.paid !== st.node) { st.resolve -= SCENE_COST; st.paid = st.node; }
+    if (st.paid !== st.node) { if (!DEV().infRes) st.resolve -= SCENE_COST; st.paid = st.node; }
     save();
-    rd.classList.add('on'); manaOn = false;
+    rd.classList.add('on'); manaOn = false; document.body.classList.add('immersed');
     playScene(st.node);
   }
   function closeStory() {
-    rd.classList.remove('on'); manaOn = !document.hidden; rdState = null;
+    rd.classList.remove('on'); manaOn = !document.hidden; rdState = null; document.body.classList.remove('immersed'); wakeMana();
     save(); renderAll();
     if (S.pending.length) bindCeremony();
   }
@@ -1434,6 +1520,7 @@
         if (k >= plain.length) { clearInterval(iv); p.innerHTML = full; s.typing = null; maybeActions(); }
       }, 16);
       s.typing = { iv, el: p, full };
+      if (DEV().instant) { clearInterval(iv); p.innerHTML = full; s.typing = null; maybeActions(); }
     }
     requestAnimationFrame(() => p.scrollIntoView({ block: 'end', behavior: 'smooth' }));
   }
@@ -1518,11 +1605,11 @@
     if (cur && cur.ch !== nx.ch && cur.ch !== 'H' && nx.ch !== 'H') markDone(cur.ch);
     st.node = to; save();
     const ch = chapterOf(to), actions = rd.querySelector('.rd-actions');
-    if (ch && levelInfo().L < ch.minLv) {
+    if (ch && levelInfo().L < ch.minLv && !DEV().noLock) {
       actions.innerHTML = `<div class="rd-out">To be continued… ${esc(ch.n)} unlocks at Lv ${ch.minLv}.</div><button class="btn ghost block" data-r="close">Close</button>`;
       return;
     }
-    if (!free && st.paid !== to) {
+    if (!free && st.paid !== to && !DEV().infRes) {
       if (st.resolve < SCENE_COST) {
         actions.innerHTML = `<div class="rd-out">To be continued… Your Resolve is spent. Complete quests and gates to read on.</div><button class="btn ghost block" data-r="close">Close</button>`;
         return;
@@ -1547,7 +1634,7 @@
   const INTENT = { attack: ['⚔', 'Attack'], heavy: ['☄', 'Heavy blow'], guard: ['⛨', 'Guard'], special: ['✶', 'Special'] };
   function startFight(def) {
     const base = ST.ENEMIES[def.enemy];
-    const e = { ...base, n: fillName(base.n) };
+    const e = { ...base, n: fillName(base.n), base, key: def.enemy };
     if (e.mirror) {
       const pwr = STATS.reduce((a, s) => a + statVal(s), 0);
       e.hp = Math.round(30 + pwr * 0.7); e.atk = Math.round(5 + levelInfo().L * 0.45);
@@ -1604,6 +1691,7 @@
   }
   const rnd = (a, b) => a + Math.random() * (b - a);
   function hitEnemy(dmg, color = '#fff') {
+    if (DEV().god) dmg *= 5;
     dmg = Math.max(1, Math.round(dmg)); F.ehp -= dmg;
     const art = fx.querySelector('.ft-art'); art.classList.remove('hit'); void art.offsetWidth; art.classList.add('hit');
     const [x, y] = centerOf(art); floatText(x + rnd(-30, 30), y, `-${dmg}`, color); burst(x, y, color, 14);
@@ -1611,6 +1699,7 @@
     return dmg;
   }
   function hurtMe(dmg) {
+    if (DEV().god) dmg = 0;
     dmg = Math.max(0, Math.round(dmg)); if (!dmg) return 0;
     F.hp -= dmg; shake(fx);
     const v = document.createElement('div'); v.className = 'vignette'; fx.appendChild(v); setTimeout(() => v.remove(), 500);
@@ -1735,7 +1824,7 @@
         <div class="sc-body">
           <div class="label">${done ? 'ACT I COMPLETE' : st.dread >= 3 ? '<span style="color:var(--red)">PENALTY INTERLUDE</span>' : `${esc(ch.n)} · ${esc(ch.t)}`}</div>
           <div class="sc-title">${done ? 'To be continued in Act II' : st.dread >= 3 ? 'The Hollow Hour' : esc(sc.title)}</div>
-          <div class="resolve"><span class="label">Resolve</span><div class="pips">${Array.from({ length: 10 }, (_, i) => `<i class="${i < st.resolve ? 'on' : ''}"></i>`).join('')}</div><b class="mono">${st.resolve}</b></div>
+          <div class="resolve"><span class="label">Resolve</span><div class="pips">${Array.from({ length: 10 }, (_, i) => `<i class="${i < st.resolve ? 'on' : ''}"></i>`).join('')}</div><b class="mono">${DEV().infRes ? '∞' : st.resolve}</b></div>
           ${done ? '' : lock ? `<div class="sc-lock">🔒 ${esc(lock.why)}</div>` : `<button class="btn block" data-act="readstory">${st.dread >= 3 ? 'Face it' : 'Continue story'} <span class="mono" style="opacity:.6;font-size:11px">−${SCENE_COST}</span></button>`}
           <div class="mono dim" style="font-size:11px;margin-top:8px">Each scene costs 1 · +1 per quest · +2–4 per gate · +2 full daily clear</div>
         </div>
@@ -1762,7 +1851,8 @@
   /* ---------------- boot ---------------- */
   sizeCanvases();
   addEventListener('resize', sizeCanvases);
-  requestAnimationFrame(manaLoop);
+  document.body.classList.toggle('saver', !!S.settings.saver);
+  wakeMana();
   if (!S.awakened) { renderAll(); go('status'); awaken(); }
   else {
     if (S.migratedPts) { addItem('crystal', S.migratedPts); toast(`Stats upgraded: unspent points became ${S.migratedPts} Attribute Crystal${S.migratedPts > 1 ? 's' : ''}`, 'gold'); S.migratedPts = 0; save(); }

@@ -42,11 +42,12 @@ svg { display: block; }
 /* ---------- shell ---------- */
 #app { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; }
 .screen { position: absolute; inset: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: calc(var(--safe-t) + 14px) 16px calc(var(--safe-b) + 104px); opacity: 0; pointer-events: none; transform: translateY(10px); transition: opacity .28s, transform .28s; }
-.screen.on { opacity: 1; pointer-events: auto; transform: none; }
+.screen.on { opacity: 1; pointer-events: auto; transform: none; visibility: visible; transition: opacity .28s, transform .28s, visibility 0s; }
+.screen:not(.on) { visibility: hidden; transition: opacity .28s, transform .28s, visibility 0s .3s; }
 .screen::-webkit-scrollbar { display: none; }
 
 .tabs { position: fixed; left: 10px; right: 10px; bottom: calc(var(--safe-b) + 8px); z-index: 20; display: flex; justify-content: space-around;
-  background: rgba(4, 10, 22, .82); backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
+  background: rgba(4, 10, 22, .96);
   border: 1px solid var(--line-dim); border-radius: 18px; padding: 8px 4px 6px; box-shadow: 0 10px 30px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.04); }
 .tab { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; color: var(--dim); font-size: 10px; letter-spacing: .14em; font-weight: 600; position: relative; padding: 4px 0; transition: color .2s; }
 .tab svg { width: 24px; height: 24px; transition: transform .25s cubic-bezier(.3,1.6,.5,1), filter .2s; }
@@ -58,7 +59,7 @@ svg { display: block; }
 
 /* ---------- System window ---------- */
 .sys { position: relative; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--glow), inset 0 0 24px rgba(79,200,255,.08);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); padding: 14px; margin-bottom: 14px; }
+  padding: 14px; margin-bottom: 14px; }
 .sys::before, .sys::after { content: ''; position: absolute; width: 12px; height: 12px; border: 2px solid var(--cyan); pointer-events: none; filter: drop-shadow(0 0 4px var(--cyan)); }
 .sys::before { top: -3px; left: -3px; border-right: 0; border-bottom: 0; }
 .sys::after { bottom: -3px; right: -3px; border-left: 0; border-top: 0; }
@@ -514,3 +515,29 @@ body.awakening #app, body.awakening .tabs, body.awakening .fab { visibility: hid
 .ft-picker button span { flex: 1; font-weight: 600; }
 .ft-picker button small { display: block; font-weight: 400; font-size: 11px; color: var(--dim); }
 .ft-picker .cancel { justify-content: center; color: var(--dim); }
+
+/* ================= performance ================= */
+/* Panels are near-opaque instead of blurring what's behind them (backdrop blur re-renders every frame the particles move). */
+:root { --panel: rgba(6, 14, 30, .9); --panel-2: rgba(10, 22, 46, .88); }
+/* Thumbnails and backgrounds are still images: animated SVG children force a repaint of the whole SVG every frame. */
+.vista *, .gate .art *, .shade .art *, .sc-art *, .bond .bp *, .eqs *, .cell *, .eqslot *, .empty .art *, .hero .sigil *, .itemhead *, .invgrid *, .ft-picker *, .reward .ic * { animation: none !important; }
+.vista .twk { opacity: .6; }
+/* While reading or fighting, nothing behind the full-screen view needs to paint. */
+body.immersed #app, body.immersed .tabs, body.immersed .fab, body.immersed #mana, body.immersed .grid-bg { visibility: hidden; }
+/* Battery saver: no ambient motion anywhere outside ceremonies. */
+body.saver #mana { display: none; }
+body.saver .screen *, body.saver #reader .rd-art *, body.saver .tabs * { animation: none !important; }
+body.saver .scan { display: none; }
+.ft-art .portrait.v2 { width: 30vh; min-width: 180px; height: 100%; }
+.ft-art .enemy-art { height: 100%; width: auto; filter: drop-shadow(0 0 18px rgba(255,59,92,.25)); }
+.ft-art .breathe { animation: breathe2 3.2s ease-in-out infinite; transform-origin: 120px 200px; }
+@keyframes breathe2 { 50% { transform: scaleY(1.025); } }
+.ft-art .sway { animation: flt 5s ease-in-out infinite; }
+.ft-art .drift { animation: drift 9s linear infinite; }
+@keyframes drift { to { transform: translate(-20px, -30px); } }
+.portrait.v2 { background: #020309; }
+.devchip { position: absolute; top: calc(var(--safe-t) + 10px); right: 56px; z-index: 2; padding: 4px 10px; font-family: var(--mono); font-size: 11px; letter-spacing: .15em; color: #ff5ad8; border: 1px solid #ff5ad8; background: rgba(40,6,30,.7); box-shadow: 0 0 10px rgba(255,90,216,.4); }
+.devgrid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.devgrid button { padding: 10px 6px; border: 1px solid rgba(255,90,216,.3); font-size: 12px; line-height: 1.25; background: rgba(255,90,216,.05); }
+.devgrid button:active { background: rgba(255,90,216,.25); transform: scale(.96); }
+#dv-ch button { padding: 8px 10px; font-size: 12px; }
