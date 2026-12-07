@@ -1,26 +1,18 @@
-# Handoff: push "The System" to GitHub and deploy with Pages
+# Handoff: update "The System" in wawvyy/the-system (v2: Story update)
 
-## What this is
-`TheSystem.zip` holds a finished, static, offline Progressive Web App (PWA) for iPhone: a gamified habit and task app. It uses plain HTML/CSS/JS with no build step and no dependencies. The app was already tested on an iPhone-sized viewport with no console errors. **Do not change the app code.** Your job is only to get it into a GitHub repo and deploy it.
+Commit the contents of `system-app/` from `TheSystem.zip` to the root of `wawvyy/the-system` on `main`.
+**Overwrite the existing files** and add the new one. Do not modify the code.
 
-## Task
-1. Unzip `TheSystem.zip`. The app files are inside the `system-app/` folder.
-2. Commit **the contents of `system-app/`** to the **root** of the repo `<USERNAME>/the-system` on branch `main`. Leave out the `system-app/` folder itself. Keep the exact folder structure:
-   ```
-   index.html  app.css  app.js  art.js  sw.js  manifest.webmanifest
-   README.md  HANDOFF.md
-   fonts/   (4 .woff2 files — binary, commit as-is)
-   icons/   (icon-180.png, icon-192.png, icon-512.png — binary)
-   .github/workflows/pages.yml
-   .github/workflows/ios-ipa.yml
-   ```
-   Make sure the hidden `.github/` folder is included. Pushing it requires the **workflows** permission.
-3. Commit message: `Initial commit: The System PWA`
-4. Tell the user to enable Pages: repo → **Settings → Pages → Source: GitHub Actions**. The workflow `pages.yml` then deploys on every push to `main`.
-5. Give the user the resulting URL: `https://<USERNAME>.github.io/the-system/`
+Changed / new files:
+- `story.js` (NEW): Act I story content
+- `app.js`: story engine, fights, Story tab, resolve/dread hooks
+- `art.js`: character portraits + lantern art
+- `app.css`: story, reader and fight styles
+- `index.html`: Story tab + loads story.js
+- `sw.js`: cache bumped to `the-system-v2` (required so installed phones pick up the update)
+- `HANDOFF.md`: this file
 
-## Notes
-- All paths in the app are relative, so it works from a `/the-system/` subpath as-is.
-- `sw.js` caches the app for offline use. If you ever change files, bump `CACHE = 'the-system-v1'` to a new version so phones pick up the update.
-- `ios-ipa.yml` is optional and manual-only (`workflow_dispatch`). It builds an unsigned IPA through Capacitor on a macOS runner for AltStore/SideStore. It has **not been run yet**. If the user asks for it and it fails, the likely causes are Capacitor CLI flag changes or whether the generated project uses `App.xcworkspace` or `App.xcodeproj`. The script already handles both.
-- Install on iPhone: open the Pages URL in Safari → Share → Add to Home Screen → open it once while online. After that it works fully offline.
+Commit message: `Story update: Act I, fights, bonds, dread`
+
+The existing Pages workflow redeploys automatically on push. On the iPhone, open the app,
+close it fully, and reopen it. The new version loads on the second launch, and saved progress is kept.

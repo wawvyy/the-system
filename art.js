@@ -387,6 +387,86 @@
     </svg>`;
   }
 
+
+  /* ---------------- Character portraits (bust silhouettes) ---------------- */
+  function portrait(c, opts = {}) {
+    const r = rng(c.seed);
+    const col = opts.hostile ? '#ff3b5c' : c.color;
+    const eye = opts.hostile ? '#ff3b5c' : col;
+    const id = uid('pt');
+    const hairs = {
+      bob: 'M -21 -4 Q -24 -36 0 -35 Q 24 -36 21 -4 L 21 8 Q 15 6 15 -10 Q 2 -24 -15 -12 Q -15 6 -21 8 Z',
+      short: 'M -18 -12 Q -20 -36 0 -35 Q 20 -36 18 -12 Q 12 -24 0 -25 Q -12 -24 -18 -12 Z',
+      long: 'M -20 -6 Q -24 -38 0 -36 Q 24 -38 20 -6 L 24 46 L 14 46 L 15 -10 Q 0 -24 -15 -10 L -14 46 L -24 46 Z',
+      spiky: (() => {
+        let d = 'M -19 -8 ';
+        for (let i = 0; i <= 8; i++) {
+          const x = -19 + i * 4.75;
+          d += `L ${n(x - 2)} ${n(-28 - r.range(0, 4))} L ${n(x)} ${n(-38 - r.range(4, 12))} `;
+        }
+        return d + 'L 19 -8 Q 0 -22 -19 -8 Z';
+      })(),
+      locs: (() => {
+        let d = 'M -19 -10 Q -21 -36 0 -35 Q 21 -36 19 -10 Q 0 -24 -19 -10 Z ';
+        for (let i = 0; i < 7; i++) {
+          const x = -20 + i * 6.6;
+          d += `M ${n(x - 2)} -22 Q ${n(x - 4)} 0 ${n(x - 1)} ${n(18 + r.range(0, 14))} L ${n(x + 2)} ${n(18 + r.range(0, 10))} Q ${n(x)} 0 ${n(x + 2)} -22 Z `;
+        }
+        return d;
+      })(),
+    };
+    const hair = hairs[c.hair] || hairs.short;
+    let acc = '';
+    if (c.acc === 'scar') acc = `<path d="M -11 -16 L -5 -3" stroke="${col}" stroke-width="1.2" opacity=".8"/>`;
+    if (c.acc === 'earring') acc = `<circle cx="17.5" cy="2" r="1.8" fill="${col}" filter="url(#${id}g)"/>`;
+    if (c.acc === 'glasses') acc = `<g fill="none" stroke="${col}" stroke-width="1.1" opacity=".9"><circle cx="-7" cy="-7" r="5"/><circle cx="7" cy="-7" r="5"/><path d="M -2 -7 H 2"/></g>`;
+    return `<svg class="portrait" viewBox="-60 -62 120 130" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <radialGradient id="${id}b" cy=".45"><stop offset="0" stop-color="${col}" stop-opacity=".35"/><stop offset=".7" stop-color="${col}" stop-opacity=".05"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+        <linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a1830"/><stop offset="1" stop-color="#05050c"/></linearGradient>
+        <filter id="${id}g" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      <rect x="-60" y="-62" width="120" height="130" fill="#04050c"/>
+      <circle cx="0" cy="-4" r="58" fill="url(#${id}b)"/>
+      <circle cx="0" cy="-4" r="46" fill="none" stroke="${col}" stroke-opacity=".18" stroke-dasharray="2 6" class="spin" style="animation-duration:40s"/>
+      <path d="M -54 70 Q -52 32 -20 22 L 20 22 Q 52 32 54 70 Z" fill="url(#${id}s)" stroke="${col}" stroke-opacity=".35"/>
+      <path d="M -12 22 L 0 40 L 12 22" fill="none" stroke="${col}" stroke-opacity=".6" stroke-width="1.2"/>
+      <rect x="-7" y="6" width="14" height="18" fill="#0a0a14"/>
+      <ellipse cx="0" cy="-8" rx="17" ry="21" fill="#0c0c18" stroke="${col}" stroke-opacity=".45" stroke-width=".9"/>
+      <path d="${hair}" fill="#090814" stroke="${col}" stroke-opacity=".5" stroke-width=".8"/>
+      <g class="eyes" filter="url(#${id}g)"><ellipse cx="-7" cy="-7" rx="3" ry="1.3" fill="${eye}"/><ellipse cx="7" cy="-7" rx="3" ry="1.3" fill="${eye}"/></g>
+      ${acc}
+    </svg>`;
+  }
+
+  /* ---------------- The Lantern ---------------- */
+  function lantern(color = '#4fd8ff') {
+    const id = uid('ln');
+    let runes = '';
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      runes += `<rect x="${n(Math.cos(a) * 52 - 2)}" y="${n(Math.sin(a) * 52 - 4)}" width="4" height="8" fill="${color}" opacity="${i === 0 ? 1 : .35}" transform="rotate(${n(a * 57.3 + 90)} ${n(Math.cos(a) * 52)} ${n(Math.sin(a) * 52)})"/>`;
+    }
+    return `<svg class="lantern-art" viewBox="-70 -75 140 150" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <radialGradient id="${id}f"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="${color}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>
+        <radialGradient id="${id}h"><stop offset="0" stop-color="${color}" stop-opacity=".35"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>
+        <filter id="${id}g" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+      </defs>
+      <rect x="-70" y="-75" width="140" height="150" fill="#03040a"/>
+      <circle r="70" fill="url(#${id}h)"/>
+      <g class="spin" style="animation-duration:60s">${runes}</g>
+      <path d="M -30 62 L 30 62 L 22 54 L -22 54 Z" fill="#0d0d18" stroke="#2a3550"/>
+      <path d="M 0 -58 Q 10 -58 10 -48 L 6 -42 M 0 -58 Q -10 -58 -10 -48 L -6 -42" fill="none" stroke="#3a4560" stroke-width="2.5"/>
+      <path d="M -18 -42 L 18 -42 L 22 -34 L -22 -34 Z" fill="#111220" stroke="#3a4560"/>
+      <path d="M -20 -34 L -16 46 L 16 46 L 20 -34" fill="${color}" fill-opacity=".06" stroke="#3a4560" stroke-width="2"/>
+      <path d="M 0 -34 L 0 46 M -18 6 L 18 6" stroke="#2a3550" stroke-width="1.2"/>
+      <path d="M -22 46 L 22 46 L 18 54 L -18 54 Z" fill="#111220" stroke="#3a4560"/>
+      <ellipse cx="0" cy="8" rx="12" ry="20" fill="url(#${id}f)" filter="url(#${id}g)" class="pulse"/>
+      <ellipse cx="0" cy="10" rx="5" ry="10" fill="#fff" opacity=".85" class="pulse"/>
+    </svg>`;
+  }
+
   /* ---------------- Stat glyphs ---------------- */
   const GLYPHS = {
     STR: '<path d="M4 20 L12 4 L20 20 Z M8 15 H16" />',
@@ -399,5 +479,5 @@
     return `<svg class="glyph" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${GLYPHS[stat] || GLYPHS.WIL}</svg>`;
   }
 
-  window.ART = { rng, hashStr, rankSigil, gatePortal, shadeSVG, shadeIdentity, vista, glyph, RANK_COLORS };
+  window.ART = { rng, hashStr, rankSigil, gatePortal, shadeSVG, shadeIdentity, vista, glyph, portrait, lantern, RANK_COLORS };
 })();
