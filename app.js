@@ -16,16 +16,16 @@
   const STATS = ['STR', 'AGI', 'VIT', 'INT', 'WIL'];
   const STAT_NAMES = { STR: 'Strength', AGI: 'Agility', VIT: 'Vitality', INT: 'Intellect', WIL: 'Willpower' };
   const STAT_C = { STR: '#ff6b4a', AGI: '#42f5c8', VIT: '#ff5c8a', INT: '#5ab8ff', WIL: '#b48cff' };
-  const DIFF = { 1: { n: 'Easy', xp: 15, gold: 5 }, 2: { n: 'Normal', xp: 25, gold: 8 }, 3: { n: 'Hard', xp: 40, gold: 14 } };
+  const DIFF = { 1: { n: 'Easy', xp: 15, gold: 5, sx: 20 }, 2: { n: 'Normal', xp: 25, gold: 8, sx: 30 }, 3: { n: 'Hard', xp: 40, gold: 14, sx: 45 } };
   const RANKS = ['E', 'D', 'C', 'B', 'A', 'S'];
   const RANK_LV = { E: 1, D: 10, C: 20, B: 35, A: 50, S: 70 };
   const GATE = {
-    E: { xp: 30, gold: 15, ess: 1, hint: 'A quick task — minutes' },
-    D: { xp: 60, gold: 30, ess: 1, hint: 'About half an hour' },
-    C: { xp: 100, gold: 50, ess: 2, hint: 'An hour or two of focus' },
-    B: { xp: 160, gold: 80, ess: 2, hint: 'Takes most of a day' },
-    A: { xp: 250, gold: 130, ess: 3, hint: 'Several days of work' },
-    S: { xp: 400, gold: 220, ess: 3, hint: 'A major life milestone' },
+    E: { xp: 30, gold: 15, ess: 1, sx: 30, hint: 'A quick task — minutes' },
+    D: { xp: 60, gold: 30, ess: 1, sx: 50, hint: 'About half an hour' },
+    C: { xp: 100, gold: 50, ess: 2, sx: 80, hint: 'An hour or two of focus' },
+    B: { xp: 160, gold: 80, ess: 2, sx: 120, hint: 'Takes most of a day' },
+    A: { xp: 250, gold: 130, ess: 3, sx: 180, hint: 'Several days of work' },
+    S: { xp: 400, gold: 220, ess: 3, sx: 260, hint: 'A major life milestone' },
   };
   const ESS_NEED = 3;
   const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -77,7 +77,8 @@
     const z = () => Object.fromEntries(STATS.map((s) => [s, 0]));
     return {
       v: 1, created: today(), lastDay: today(), awakened: false,
-      player: { name: '', title: 'Awakened', totalXp: 0, peak: 1, gold: 0, pts: 0, alloc: z(), prog: z(), titles: ['Awakened'] },
+      player: { name: '', title: 'Awakened', totalXp: 0, peak: 1, gold: 0, sxp: z(), titles: ['Awakened'] },
+      inv: [], equip: { weapon: null, armor: null, acc: null }, bagNew: false,
       quests: [], gates: [], shades: [], pending: [], rewards: [], log: [],
       essence: 0, clears: {},
       stats: { questsDone: 0, gatesCleared: 0, sCleared: 0, purchases: 0 },
@@ -90,6 +91,17 @@
   try { S = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch (e) { S = fresh(); }
   S = Object.assign(fresh(), S);
   S.story = Object.assign(freshStory(), S.story || {});
+  // v3 migration: old point-based stats -> per-stat XP
+  if (!S.player.sxp) {
+    S.player.sxp = {};
+    for (const s of STATS) {
+      const old = Math.floor(((S.player.prog || {})[s] || 0) / 4) + ((S.player.alloc || {})[s] || 0);
+      S.player.sxp[s] = old * 100;
+    }
+    S.migratedPts = S.player.pts || 0;
+    delete S.player.prog; delete S.player.alloc; delete S.player.pts;
+  }
+  S.inv = S.inv || []; S.equip = S.equip || { weapon: null, armor: null, acc: null };
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage full — export a backup', 'red'); } };
   function log(text) { S.log.unshift({ t: Date.now(), text }); S.log.length = Math.min(S.log.length, 60); }
 
@@ -102,7 +114,81 @@
   }
   const rankOf = (L) => { let r = 'E'; for (const k of RANKS) if (L >= RANK_LV[k]) r = k; return r; };
   const rankIdx = () => RANKS.indexOf(rankOf(levelInfo().L));
-  const statVal = (s) => 10 + Math.floor(S.player.prog[s] / 4) + S.player.alloc[s];
+  /* ---- per-stat levels: 100 stat XP = +1 level, base 10 ---- */
+  const statLevel = (s) => 10 + Math.floor((S.player.sxp[s] || 0) / 100);
+  const statProg = (s) => (S.player.sxp[s] || 0) % 100;
+  const gearBonus = (s) => equipped().reduce((a, it) => a + ((it.stats || {})[s] || 0), 0);
+  const statVal = (s) => statLevel(s) + gearBonus(s);
+  const gearPerks = () => equipped().map((it) => it.perk).filter(Boolean);
+
+  /* ---- items ---- */
+  const RAR = window.ART.RARITY;
+  const SLOT_NAME = { weapon: 'Weapon', armor: 'Armor', acc: 'Accessory', cons: 'Consumable', key: 'Gate Key', quest: 'Quest Item' };
+  const PERKS = {
+    crit: { n: 'Keen', d: '15% chance to land a critical hit (×1.7)' },
+    leech: { n: 'Hungry', d: 'Heal 20% of damage you deal' },
+    ward: { n: 'Warded', d: 'Take 15% less damage' },
+    swift: { n: 'Swift', d: '+12% evade chance' },
+  };
+  const BASE_ITEMS = {
+    heal: { n: 'Healing Draught', slot: 'cons', r: 0, icon: 'flask', use: 'heal', v: 35, price: 60, desc: 'Use in a fight to restore 35 HP.' },
+    tonic: { n: 'Focus Tonic', slot: 'cons', r: 1, icon: 'flask', use: 'focus', price: 90, desc: 'Use in a fight: instantly Focus and reveal the next 3 enemy moves.' },
+    shard: { n: 'Resolve Shard', slot: 'cons', r: 1, icon: 'shard', use: 'resolve', v: 2, price: 150, desc: '+2 Resolve to continue the story.' },
+    crystal: { n: 'Attribute Crystal', slot: 'cons', r: 2, icon: 'crystal', use: 'statxp', v: 100, price: 600, desc: '+100 XP to a stat of your choice (one full level).' },
+    key: { n: 'Gate Key', slot: 'key', r: 1, icon: 'key', desc: 'Use on an open gate of equal or lower rank: rewards ×1.5, +1 shade essence and guaranteed loot.' },
+  };
+  const ITEMDB = Object.assign({}, BASE_ITEMS, (window.STORY && window.STORY.ITEMS) || {});
+  const STACK = ['cons', 'key', 'quest'];
+  const def = (it) => (it.k ? Object.assign({}, ITEMDB[it.k] || { n: it.k, slot: 'quest', r: 0, icon: 'crate' }, it.k === 'key' ? { n: `${it.rank}-Rank Gate Key`, r: [0, 1, 1, 2, 3, 4][RANKS.indexOf(it.rank)] } : {}, { id: it.id, qty: it.qty, rank: it.rank }) : it);
+  const equipped = () => ['weapon', 'armor', 'acc'].map((sl) => S.equip && S.equip[sl]).filter(Boolean).map((id) => (S.inv || []).find((x) => x.id === id)).filter(Boolean).map(def);
+  const has = (k) => (S.inv || []).some((x) => x.k === k && (x.qty || 1) > 0);
+  function addItem(k, qty = 1, extra = {}) {
+    const d0 = ITEMDB[k] || {};
+    let it = STACK.includes(d0.slot) ? S.inv.find((x) => x.k === k && (x.rank || null) === (extra.rank || null)) : null;
+    if (it) it.qty = (it.qty || 1) + qty;
+    else { it = { id: rid(), k, qty, ...extra, isNew: 1 }; S.inv.push(it); }
+    S.bagNew = true;
+    return def(it);
+  }
+  function takeItem(k, qty = 1) {
+    const it = S.inv.find((x) => x.k === k); if (!it) return false;
+    it.qty = (it.qty || 1) - qty;
+    if (it.qty <= 0) { S.inv = S.inv.filter((x) => x !== it); for (const sl in S.equip) if (S.equip[sl] === it.id) S.equip[sl] = null; }
+    return true;
+  }
+  const GEAR = {
+    weapon: [['Blade', 'sword', ['STR', 'AGI']], ['Dagger', 'dagger', ['AGI']], ['Spear', 'spear', ['STR', 'AGI']], ['Hatchet', 'axe', ['STR']], ['Knuckles', 'fist', ['STR', 'VIT']], ['Staff', 'staff', ['INT', 'WIL']]],
+    armor: [['Coat', 'coat', ['VIT', 'AGI']], ['Plate', 'plate', ['VIT', 'STR']], ['Hood', 'hood', ['WIL', 'INT']], ['Vest', 'vest', ['VIT', 'WIL']]],
+    acc: [['Ring', 'ring', ['STR', 'AGI', 'VIT', 'INT', 'WIL']], ['Amulet', 'amulet', ['WIL', 'INT']], ['Charm', 'charm', ['AGI', 'INT']]],
+  };
+  const PREFIX = [['Worn', 'Salvaged', 'Patched', 'Plain'], ['Tempered', 'Runed', 'Gatesteel', 'Bright'], ['Ashen', 'Hollow-forged', 'Stormcut', 'Nightglass'], ['Lanternlit', 'Warden-touched', 'Skyfall', 'Oathbound'], ['Eleventh', 'Starless', 'First Light']];
+  const SUFFIX = ['of the Rail Yard', 'of Quiet Steel', 'of Embers', 'of the Long Night', 'of Monday Mornings', 'of the Twelfth', 'of Broken Stars', 'of the Bridge'];
+  function rollRarity(rank, min = 0) {
+    const ri = RANKS.indexOf(rank);
+    const w = [0.62 - ri * 0.09, 0.28, 0.07 + ri * 0.04, 0.025 + ri * 0.035, 0.005 + ri * 0.012];
+    let r = Math.random() * w.reduce((x, y) => x + y), i = 0;
+    for (; i < 4; i++) { if ((r -= w[i]) <= 0) break; }
+    return Math.max(min, i);
+  }
+  function genGear(rank = 'E', minR = 0, slot) {
+    slot = slot || ['weapon', 'armor', 'acc'][Math.floor(Math.random() * 3)];
+    const [base, icon, pool] = GEAR[slot][Math.floor(Math.random() * GEAR[slot].length)];
+    const r = rollRarity(rank, minR), ri = RANKS.indexOf(rank);
+    let pts = 1 + r + Math.floor(ri * 0.7);
+    const stats = {};
+    const main = pool[Math.floor(Math.random() * pool.length)];
+    stats[main] = Math.ceil(pts * 0.65); pts -= stats[main];
+    if (pts > 0) { const o = STATS[Math.floor(Math.random() * 5)]; stats[o] = (stats[o] || 0) + pts; }
+    const perk = r >= 2 ? Object.keys(PERKS)[Math.floor(Math.random() * 4)] : null;
+    const pre = PREFIX[r][Math.floor(Math.random() * PREFIX[r].length)];
+    const name = `${pre} ${base}${r >= 2 ? ' ' + SUFFIX[Math.floor(Math.random() * SUFFIX.length)] : ''}`;
+    const it = { id: rid(), n: name, slot, r, icon, stats, perk, rank, isNew: 1, desc: `Gate-forged ${base.toLowerCase()} recovered from a ${rank}-Rank gate.` };
+    S.inv.push(it); S.bagNew = true;
+    return it;
+  }
+  const itemValue = (d) => d.price ? Math.round(d.price * 0.4) : [15, 45, 120, 300, 800][d.r || 0] * (1 + RANKS.indexOf(d.rank || 'E') * 0.25) | 0;
+  const statLine = (d) => Object.entries(d.stats || {}).map(([k, v]) => `<span style="color:${STAT_C[k]}">${k} +${v}</span>`).join(' · ');
+  const lootRow = (d) => [`<span style="color:${RAR[d.r || 0].c}">◆ ${esc(d.n)}</span>`, `<span style="color:${RAR[d.r || 0].c}">${RAR[d.r || 0].n}</span>`];
 
   const isSched = (q, k) => q.days.includes(dow(k)) && q.created <= k;
   const todayQuests = () => S.quests.filter((q) => isSched(q, today()));
@@ -326,13 +412,12 @@
       openOverlay(`${head('NOTIFICATION')}
         <div class="ov-body"><div class="ov-big glitch go">LEVEL UP!</div>
         <div class="mono" style="font-size:18px;color:var(--dim)">Lv. ${from} <span style="color:var(--cyan)">▸▸</span> <span style="color:#fff">Lv. ${to}</span></div>
-        ${rows([['Stat points', `+${(to - from) * 3}`], ['Current rank', `${rankOf(to)}-Rank`], ['Next level', `${need(to)} XP`]])}
-        <div class="mono dim" style="font-size:12px;margin:-6px 0 14px">Assign points on the Status screen.</div>
+        ${rows([['Supply crate', `+${(lastCrate && lastCrate.gold) || 0}G`], ...((lastCrate && lastCrate.crate) || []).map(lootRow), ['Current rank', `${rankOf(to)}-Rank`], ['Next level', `${need(to)} XP`]])}
         <button class="btn block" data-ov="ok">Confirm</button></div>`);
       ov.querySelector('[data-ov=ok]').onclick = done;
     });
   }
-  function rankCeremony(r) {
+  function rankCeremony(r, g) {
     enqueue((done) => {
       flash(); shake(); sfx.clear(); haptic(3);
       const c = A.RANK_COLORS[r];
@@ -341,6 +426,7 @@
         <div class="ov-body"><div class="ov-sigil">${A.rankSigil(r, 150)}</div>
         <div class="ov-big" style="font-size:28px;text-shadow:0 0 20px ${c}">${r}-RANK</div>
         <div class="ov-sub">Your mana signature has changed.<br>The System has reclassified you as a <b style="color:${c}">${r}-Rank Player</b>.</div>
+        ${g ? rows([['Reassessment gift', ''], lootRow(g)]) : ''}
         <button class="btn block" data-ov="ok">Confirm</button></div>`);
       ov.querySelector('[data-ov=ok]').onclick = done;
     });
@@ -368,33 +454,63 @@
   }
 
   /* ---------------- gain / lose ---------------- */
-  function gain(xp, gold, stat, at) {
+  function gain(xp, gold, stat, at, sx) {
     const p = S.player;
-    const before = levelInfo().L, bRank = rankOf(before), bStat = stat ? statVal(stat) : 0;
-    p.totalXp += xp; p.gold += gold; if (stat) p.prog[stat]++;
+    const before = levelInfo().L, bRank = rankOf(before), bStat = stat ? statLevel(stat) : 0;
+    p.totalXp += xp; p.gold += gold; if (stat) p.sxp[stat] = (p.sxp[stat] || 0) + (sx || 0);
     const after = levelInfo().L;
     if (at) {
       const [x, y] = at;
       floatText(x, y - 10, `+${xp} XP`);
       if (gold) setTimeout(() => floatText(x + 50, y - 4, `+${gold}G`, '#ffcc4d'), 120);
     }
-    if (stat && statVal(stat) > bStat) {
-      setTimeout(() => { if (at) floatText(at[0] - 50, at[1] - 4, `${stat} +1`, STAT_C[stat]); sfx.stat(); }, 380);
-      log(`${STAT_NAMES[stat]} increased to <b>${statVal(stat)}</b>`);
-    }
+    if (stat && sx && at) setTimeout(() => floatText(at[0] - 56, at[1] - 4, `+${sx} ${stat}`, STAT_C[stat]), 200);
+    if (stat && statLevel(stat) > bStat) statUp(stat);
     if (after > p.peak) {
       const from = p.peak;
-      p.pts += (after - p.peak) * 3; p.peak = after;
+      const crate = []; let cg = 0;
+      for (let L = p.peak + 1; L <= after; L++) {
+        p.gold += 15 * L; cg += 15 * L;
+        crate.push(Math.random() < 0.55 ? genGear(rankOf(L)) : def(addItem(Math.random() < 0.5 ? 'heal' : Math.random() < 0.5 ? 'tonic' : 'shard')));
+      }
+      p.peak = after; lastCrate = { crate, gold: cg };
       log(`Level up! <b>Lv.${after}</b>`);
       levelCeremony(from, after);
       const aRank = rankOf(after);
-      if (aRank !== bRank && RANKS.indexOf(aRank) > RANKS.indexOf(bRank)) { log(`Reassessed as <b>${aRank}-Rank</b>`); rankCeremony(aRank); }
+      if (aRank !== bRank && RANKS.indexOf(aRank) > RANKS.indexOf(bRank)) { log(`Reassessed as <b>${aRank}-Rank</b>`); const g = genGear(aRank, 1); rankCeremony(aRank, g); }
     }
   }
-  function lose(xp, gold, stat) {
+  function lose(xp, gold, stat, sx) {
     const p = S.player;
     p.totalXp = Math.max(0, p.totalXp - xp); p.gold = Math.max(0, p.gold - gold);
-    if (stat) p.prog[stat] = Math.max(0, p.prog[stat] - 1);
+    if (stat) p.sxp[stat] = Math.max(0, (p.sxp[stat] || 0) - (sx || 0));
+  }
+  let lastCrate = null;
+  /* ---- non-blocking banners (stat level-ups, loot) ---- */
+  const bannerQ = []; let bannerOn = false;
+  function banner(html, cls = '', onTap) {
+    bannerQ.push({ html, cls, onTap }); if (!bannerOn) nextBanner();
+  }
+  function nextBanner() {
+    const b = bannerQ.shift(); if (!b) { bannerOn = false; return; }
+    if (qBusy) { bannerQ.unshift(b); setTimeout(nextBanner, 900); return; }
+    bannerOn = true;
+    const el = $('#toast');
+    el.innerHTML = `<div class="sys sys-in ${b.cls}" style="margin:0;padding:10px 14px">${b.html}</div>`;
+    el.classList.add('on'); el.style.pointerEvents = b.onTap ? 'auto' : 'none';
+    el.onclick = b.onTap ? () => { b.onTap(); el.classList.remove('on'); } : null;
+    clearTimeout(toastT);
+    toastT = setTimeout(() => { el.classList.remove('on'); el.onclick = null; setTimeout(nextBanner, 450); }, 2600);
+  }
+  function statUp(s) {
+    const L = statLevel(s);
+    log(`${STAT_NAMES[s]} reached <b>Lv ${L}</b>`);
+    setTimeout(() => { sfx.stat(); haptic(2); }, 350);
+    banner(`<div style="display:flex;align-items:center;gap:12px"><span style="color:${STAT_C[s]};filter:drop-shadow(0 0 6px ${STAT_C[s]})">${A.glyph(s, 28)}</span>
+      <div><div class="label" style="color:${STAT_C[s]}">${STAT_NAMES[s]} increased</div><div style="font-size:22px;font-weight:700;color:#fff">${s} <span style="color:${STAT_C[s]}">LV ${L}</span></div></div></div>`);
+  }
+  function lootBanner(d) {
+    banner(`<div style="display:flex;align-items:center;gap:12px">${A.itemIcon(d.icon, d.r, 40)}<div><div class="label" style="color:${RAR[d.r || 0].c}">Item acquired · ${RAR[d.r || 0].n}</div><div style="font-weight:700">${esc(d.n)}</div></div></div>`, '', () => go('shop'));
   }
 
   /* ---------------- quests ---------------- */
@@ -405,21 +521,24 @@
     if (q.done[k]) {
       const a = q.award[k] || { xp: 0, gold: 0 };
       delete q.done[k]; delete q.award[k];
-      lose(a.xp, a.gold, q.stat); S.stats.questsDone = Math.max(0, S.stats.questsDone - 1); addResolve(-1);
+      lose(a.xp, a.gold, q.stat, a.sx ?? DIFF[q.diff].sx); S.stats.questsDone = Math.max(0, S.stats.questsDone - 1); addResolve(-1);
       sfx.uncheck(); haptic();
       el && el.classList.remove('done');
     } else {
       const st = streakOf(q) + 1;
       const mult = 1 + Math.min(st - 1, 20) * 0.025;
       const xp = Math.round(DIFF[q.diff].xp * mult), gold = DIFF[q.diff].gold;
-      q.done[k] = 1; q.award[k] = { xp, gold };
+      const sx = DIFF[q.diff].sx;
+      q.done[k] = 1; q.award[k] = { xp, gold, sx };
       S.stats.questsDone++; addResolve(1);
       if (el) {
         el.classList.add('done', 'sweeping'); setTimeout(() => el.classList.remove('sweeping'), 650);
         const box = el.querySelector('.box'); const c = centerOf(box);
         burst(c[0], c[1], STAT_C[q.stat], 26);
-        gain(xp, gold, q.stat, c);
-      } else gain(xp, gold, q.stat);
+        gain(xp, gold, q.stat, c, sx);
+      } else gain(xp, gold, q.stat, null, sx);
+      q.drop = q.drop || {};
+      if (!q.drop[k]) { q.drop[k] = 1; if (Math.random() < 0.08) { const d = addItem(Math.random() < 0.7 ? 'heal' : 'tonic'); lootBanner(d); } }
       sfx.check(); haptic();
       log(`Quest complete: <b>${esc(q.name)}</b>`);
       checkDailyClear();
@@ -441,12 +560,14 @@
         openOverlay(`${head('QUEST INFO', fmtDate(k))}
           <div class="ov-body"><div class="ov-big" style="font-size:26px">DAILY QUESTS<br>COMPLETE</div>
           <div class="ov-sub">Every assigned quest has been cleared.</div>
-          ${rows([['Quests cleared', `${tq.length}/${tq.length}`], ['Clear bonus', `+${bx} XP`], ['Gold', `+${bg}G`], ['Story resolve', '+2'], ...(S.story.dread ? [['Dread', '−1']] : []), ['Perfect streak', `${ps} day${ps === 1 ? '' : 's'}`]])}
+          ${rows([['Quests cleared', `${tq.length}/${tq.length}`], ['Clear bonus', `+${bx} XP`], ['Gold', `+${bg}G`], ['Story resolve', '+2'], ['Supply crate', '1 item'], ...(S.story.dread ? [['Dread', '−1']] : []), ['Perfect streak', `${ps} day${ps === 1 ? '' : 's'}`]])}
           <button class="btn block" data-ov="ok">Claim rewards</button></div>`);
         ov.querySelector('[data-ov=ok]').onclick = () => {
           const c = centerOf(ov.querySelector('[data-ov=ok]'));
           burst(c[0], c[1], '#ffcc4d', 40); sfx.coin();
           gain(bx, bg, null, c); log(`Daily clear bonus <b>+${bx} XP</b>`);
+          const loot = Math.random() < 0.3 ? def(addItem('key', 1, { rank: rankOf(levelInfo().L) })) : genGear(rankOf(levelInfo().L));
+          lootBanner(loot);
           addResolve(2); if (S.story.dread > 0) { S.story.dread--; log('Dread eased by a perfect day'); }
           if (ps > 0 && ps % 7 === 0) {
             S.pending.push({ seed: (Math.random() * 2 ** 31) | 0, rank: rankOf(levelInfo().L), source: `${ps}-day perfect streak` });
@@ -506,7 +627,12 @@
     g.cleared = today();
     S.stats.gatesCleared++; if (g.rank === 'S') S.stats.sCleared++;
     addResolve(GATE[g.rank].ess + 1);
-    const R = GATE[g.rank];
+    const R0 = GATE[g.rank], km = g.keyed ? 1.5 : 1;
+    const R = { xp: Math.round(R0.xp * km), gold: Math.round(R0.gold * km), ess: R0.ess + (g.keyed ? 1 : 0), sx: Math.round(R0.sx * km) };
+    const loot = [];
+    if (g.keyed || Math.random() < 0.5) loot.push(genGear(g.rank, g.keyed ? 1 : 0));
+    if (Math.random() < 0.22) loot.push(def(addItem('key', 1, { rank: g.rank })));
+    if (Math.random() < 0.3) loot.push(def(addItem('heal')));
     closeSheet();
     log(`Gate cleared: <b>${esc(g.name)}</b> [${g.rank}]`);
     enqueue((done) => {
@@ -517,11 +643,11 @@
         <div class="ov-body"><div style="width:160px;height:160px;margin:0 auto;filter:saturate(.3) brightness(.7)">${A.gatePortal(g.seed, g.rank)}</div>
         <div class="ov-big" style="font-size:28px">GATE CLOSED</div>
         <div class="ov-sub">${esc(g.name)}</div>
-        ${rows([['Experience', `+${R.xp} XP`], ['Gold', `+${R.gold}G`], [STAT_NAMES[g.stat], '+1 progress'], ['Shade essence', `+${R.ess}`], ['Story resolve', `+${R.ess + 1}`]])}
+        ${rows([['Experience', `+${R.xp} XP`], ['Gold', `+${R.gold}G`], [STAT_NAMES[g.stat], `+${R.sx} ${g.stat} XP`], ['Shade essence', `+${R.ess}`], ['Story resolve', `+${R0.ess + 1}`], ...loot.map(lootRow)])}
         <button class="btn block" data-ov="ok">Collect</button></div>`);
       ov.querySelector('[data-ov=ok]').onclick = () => {
         const c = centerOf(ov.querySelector('[data-ov=ok]'));
-        gain(R.xp, R.gold, g.stat, c);
+        gain(R.xp, R.gold, g.stat, c, R.sx);
         S.essence += R.ess;
         while (S.essence >= ESS_NEED) {
           S.essence -= ESS_NEED;
@@ -616,12 +742,13 @@
           </div>
         </div>
         <div class="sys">
-          ${head('STATUS', p.pts ? `${p.pts} PTS` : '')}
-          <div class="stats ${p.pts ? 'alloc' : ''}">
-            ${STATS.map((s) => `<div class="stat" style="--c:${STAT_C[s]}"><span class="g">${A.glyph(s, 18)}</span><span class="k">${s}</span><span class="v" data-stat="${s}">${statVal(s)}</span><button class="plus" data-act="alloc" data-s="${s}" aria-label="Add point to ${s}">+</button></div>`).join('')}
-            <div class="stat" style="--c:var(--gold)"><span class="g" style="color:var(--gold)">◈</span><span class="k">PWR</span><span class="v">${STATS.reduce((a, s) => a + statVal(s), 0)}</span></div>
+          ${head('STATUS', `PWR ${STATS.reduce((a, s) => a + statVal(s), 0)}`)}
+          <div class="stats2">
+            ${STATS.map((s) => { const gb = gearBonus(s); return `<div class="stat2" style="--c:${STAT_C[s]}"><span class="g">${A.glyph(s, 18)}</span>
+              <div class="sb"><div class="sr"><span class="k">${s}</span><span class="nm">${STAT_NAMES[s]}</span><span class="v">LV ${statLevel(s)}${gb ? `<i>+${gb}</i>` : ''}</span></div>
+              <div class="sbar"><i style="width:${statProg(s)}%"></i></div><div class="sp mono">${statProg(s)}/100</div></div></div>`; }).join('')}
           </div>
-          ${p.pts ? `<div class="alloc-note">▲ ${p.pts} UNALLOCATED POINT${p.pts > 1 ? 'S' : ''} — TAP + TO ASSIGN ▲</div>` : ''}
+          <div class="eqrow">${['weapon', 'armor', 'acc'].map((sl) => { const it = equipped().find((x) => x.slot === sl); return `<button class="eqs" data-act="bag">${it ? A.itemIcon(it.icon, it.r, 36) : `<span class="mono dim">${SLOT_NAME[sl].slice(0, 3).toUpperCase()}</span>`}</button>`; }).join('')}<span class="mono dim" style="font-size:11px;margin-left:auto;align-self:center">${gearPerks().map((k) => PERKS[k].n).join(' · ') || 'Equipment'}</span></div>
         </div>
         <div class="sys">
           ${head('TODAY', `<span class="timer" data-timer></span>`)}
@@ -642,7 +769,7 @@
     tickTimers();
   }
   function classOf() {
-    const top = STATS.map((s) => [s, statVal(s)]).sort((a, b) => b[1] - a[1]);
+    const top = STATS.map((s) => [s, statLevel(s)]).sort((a, b) => b[1] - a[1]);
     if (top[0][1] - top[4][1] < 2) return 'Unawakened Talent';
     const m = { STR: 'Vanguard', AGI: 'Phantom', VIT: 'Warden', INT: 'Sage', WIL: 'Ascetic' };
     const m2 = { STR: 'Berserker', AGI: 'Duelist', VIT: 'Paladin', INT: 'Archmage', WIL: 'Monk' };
@@ -656,7 +783,7 @@
       <div class="sweep"></div>
       <div class="box"><svg viewBox="0 0 24 24"><path d="M5 12.5 L10 17.5 L19 7"/></svg></div>
       <div class="qb"><div class="qn">${esc(q.name)}</div>
-        <div class="qm"><span class="g">${A.glyph(q.stat, 13)}${q.stat}</span><span class="diff">${'◆'.repeat(q.diff)}${'◇'.repeat(3 - q.diff)}</span><span>${active ? `+${xp}XP` : q.days.length === 7 ? 'daily' : q.days.map((d) => DOW[d]).join('')}</span><span class="streak">${st ? '🔥' + st : ''}</span></div></div>
+        <div class="qm"><span class="g">${A.glyph(q.stat, 13)}${q.stat}</span><span class="diff">${'◆'.repeat(q.diff)}${'◇'.repeat(3 - q.diff)}</span><span>${active ? `+${xp}XP · +${DIFF[q.diff].sx} ${q.stat}` : q.days.length === 7 ? 'daily' : q.days.map((d) => DOW[d]).join('')}</span><span class="streak">${st ? '🔥' + st : ''}</span></div></div>
       <button class="more" data-act="editq" data-id="${q.id}" aria-label="Edit"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
     </div>`;
   }
@@ -693,7 +820,7 @@
       ${open.length ? `<div class="gate-list">${open.map((g) => {
         const od = g.due && g.due < t;
         return `<button class="gate ${od ? 'overdue' : ''}" style="--rc:${A.RANK_COLORS[g.rank]}" data-act="gate" data-id="${g.id}">
-          <div class="art">${A.gatePortal(g.seed, g.rank)}</div><span class="rk">${g.rank}</span>
+          <div class="art">${A.gatePortal(g.seed, g.rank)}</div><span class="rk">${g.rank}</span>${g.keyed ? '<span class="keyed">🗝</span>' : ''}
           <div class="gn">${esc(g.name)}</div>
           <div class="gm"><span style="color:${STAT_C[g.stat]}">${g.stat}</span><span class="due">${g.due ? (od ? 'OVERDUE' : g.due === t ? 'TODAY' : fmtDate(g.due)) : '—'}</span></div></button>`;
       }).join('')}</div>` : `<div class="empty"><div style="width:150px;height:150px;margin:0 auto;opacity:.6">${A.gatePortal(7, 'E')}</div>No open gates.<br>Gates are one-time tasks and goals — bigger ones are higher rank.<br>Tap <b style="color:var(--cyan)">◆+</b> to open one.</div>`}
@@ -716,26 +843,92 @@
       ${S.pending.length ? `<button class="btn violet block" style="margin-top:14px" data-act="bindpending">${S.pending.length} shade${S.pending.length > 1 ? 's' : ''} waiting — bind now</button>` : ''}`;
   }
 
+  let bagTab = 'inv', bagFilter = 'all';
+  const STORE = [['heal', 60], ['tonic', 90], ['shard', 150], ['crystal', 600]];
   function renderShop() {
-    const p = S.player;
-    scr('shop').innerHTML = `
-      <div class="h1"><span>Shop</span><small style="color:var(--gold);font-size:16px">◈ ${p.gold}G</small></div>
-      <div class="sys gold">
-        ${head('REWARDS', '', '◈')}
-        ${S.rewards.length ? S.rewards.map((r) => `<div class="reward"><span class="rn">${esc(r.name)}</span><button class="more" style="color:var(--dim);width:30px" data-act="editr" data-id="${r.id}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button><button class="buy" data-act="buy" data-id="${r.id}" ${p.gold < r.cost ? 'disabled' : ''}>${r.cost}G</button></div>`).join('') : `<div class="empty">Set real-life rewards and spend the gold you earn on them.<br>Tap <b style="color:var(--gold)">◆+</b> to add one.</div>`}
-      </div>
-      <div class="sys gold">
+    const p = S.player, el = scr('shop');
+    const tabs = `<div class="seg bagtabs">${[['inv', 'Inventory'], ['shop', 'Shop'], ['titles', 'Titles']].map(([k, l]) => `<button class="${bagTab === k ? 'on' : ''}" data-act="bagtab" data-t="${k}">${l}</button>`).join('')}</div>`;
+    let body = '';
+    if (bagTab === 'inv') {
+      const items = S.inv.map((x) => ({ x, d: def(x) }));
+      const F = { all: () => true, gear: (d) => ['weapon', 'armor', 'acc'].includes(d.slot), cons: (d) => d.slot === 'cons', key: (d) => d.slot === 'key', quest: (d) => d.slot === 'quest' };
+      const shown = items.filter(({ d }) => F[bagFilter](d)).sort((a, b) => (b.d.r || 0) - (a.d.r || 0));
+      const eqIds = Object.values(S.equip);
+      body = `
+        <div class="sys">${head('EQUIPMENT', gearPerks().length ? gearPerks().map((k) => PERKS[k].n).join(' · ') : '')}
+          <div class="eqslots">${['weapon', 'armor', 'acc'].map((sl) => { const it = equipped().find((x) => x.slot === sl); return `<button class="eqslot" ${it ? `data-act="item" data-id="${it.id}"` : `data-act="bagfilter" data-f="gear"`} style="${it ? `--rc:${RAR[it.r].c}` : ''}">${it ? A.itemIcon(it.icon, it.r, 54) : '<span class="plus">+</span>'}<div class="eqn">${it ? esc(it.n) : SLOT_NAME[sl]}</div></button>`; }).join('')}</div>
+          <div class="gearsum">${STATS.filter((s) => gearBonus(s)).map((s) => `<span style="color:${STAT_C[s]}">${s} +${gearBonus(s)}</span>`).join(' · ') || '<span class="dim">No bonuses yet. Clear gates for gear.</span>'}</div>
+        </div>
+        <div class="seg bagf">${[['all', 'All'], ['gear', 'Gear'], ['cons', 'Use'], ['key', 'Keys'], ['quest', 'Quest']].map(([k, l]) => `<button class="${bagFilter === k ? 'on' : ''}" data-act="bagfilter" data-f="${k}">${l}</button>`).join('')}</div>
+        ${shown.length ? `<div class="invgrid">${shown.map(({ x, d }) => `<button class="cell ${x.isNew ? 'new' : ''}" style="--rc:${RAR[d.r || 0].c}" data-act="item" data-id="${x.id}">${A.itemIcon(d.icon, d.r, 52)}${(x.qty || 1) > 1 ? `<b class="qty">×${x.qty}</b>` : ''}${eqIds.includes(x.id) ? '<b class="eq">E</b>' : ''}${d.rank && d.slot !== 'quest' ? `<b class="rk2">${d.rank}</b>` : ''}</button>`).join('')}</div>`
+          : `<div class="empty">Nothing here yet.<br>Gates drop gear and keys. Level-ups give supply crates.</div>`}`;
+      if (S.bagNew) { S.bagNew = false; setTimeout(() => { S.inv.forEach((x) => delete x.isNew); save(); updateDots(); }, 4000); }
+    } else if (bagTab === 'shop') {
+      body = `
+        <div class="sys gold">${head('REWARDS', '', '◈')}
+          ${S.rewards.length ? S.rewards.map((r) => `<div class="reward"><span class="rn">${esc(r.name)}</span><button class="more" style="color:var(--dim);width:30px" data-act="editr" data-id="${r.id}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button><button class="buy" data-act="buy" data-id="${r.id}" ${p.gold < r.cost ? 'disabled' : ''}>${r.cost}G</button></div>`).join('') : `<div class="empty">Set real-life rewards and spend the gold you earn on them.<br>Tap <b style="color:var(--gold)">◆+</b> to add one.</div>`}
+        </div>
+        <div class="sys">${head('SYSTEM STORE', '', '◆')}
+          ${STORE.map(([k, price]) => { const d = ITEMDB[k]; return `<div class="reward store"><span class="ic">${A.itemIcon(d.icon, d.r, 40)}</span><span class="rn">${esc(d.n)}<small>${esc(d.desc)}</small></span><button class="buy" data-act="storebuy" data-k="${k}" ${p.gold < price ? 'disabled' : ''}>${price}G</button></div>`; }).join('')}
+        </div>`;
+    } else {
+      body = `<div class="sys gold">
         ${head('TITLES', `${p.titles.length}/${TITLES.length}`, '★')}
-        <div class="titles">${TITLES.map((t) => { const has = p.titles.includes(t.id); return `<button class="ttl ${has ? '' : 'lock'}" ${has ? `data-act="equip" data-t="${esc(t.id)}"` : `data-act="titlehint" data-t="${esc(t.d)}"`} style="${p.title === t.id ? 'background:rgba(255,204,77,.15);box-shadow:0 0 10px rgba(255,204,77,.3)' : ''}">${has ? esc(t.id) : '???'}</button>`; }).join('')}</div>
+        <div class="titles">${TITLES.map((t) => { const hs = p.titles.includes(t.id); return `<button class="ttl ${hs ? '' : 'lock'}" ${hs ? `data-act="equip" data-t="${esc(t.id)}"` : `data-act="titlehint" data-t="${esc(t.d)}"`} style="${p.title === t.id ? 'background:rgba(255,204,77,.15);box-shadow:0 0 10px rgba(255,204,77,.3)' : ''}">${hs ? esc(t.id) : '???'}</button>`; }).join('')}</div>
         <div class="mono dim" style="font-size:12px;margin-top:10px">Tap an unlocked title to equip it.</div>
       </div>`;
+    }
+    el.innerHTML = `<div class="h1"><span>Bag</span><small style="color:var(--gold);font-size:16px">◈ ${p.gold}G</small></div>${tabs}${body}`;
+  }
+  function updFab() { $('#fab').classList.toggle('hide', !(['quests', 'gates'].includes(currentTab) || (currentTab === 'shop' && bagTab === 'shop'))); }
+  function storeBuy(k, btn) {
+    const price = (STORE.find((x) => x[0] === k) || [])[1];
+    if (S.player.gold < price) { toast('Not enough gold', 'red'); return; }
+    S.player.gold -= price; const d = addItem(k); S.bagNew = false;
+    const c = centerOf(btn); burst(c[0], c[1], '#ffcc4d', 24); floatText(c[0], c[1] - 18, `-${price}G`, '#ffcc4d');
+    sfx.coin(); haptic(); save(); renderShop(); renderStatus(); toast(`Bought ${esc(d.n)}`);
+  }
+  function itemSheet(id) {
+    const x = S.inv.find((i) => i.id === id); if (!x) return;
+    const d = def(x), rc = RAR[d.r || 0].c, isGear = ['weapon', 'armor', 'acc'].includes(d.slot), isEq = S.equip[d.slot] === x.id;
+    const cur = isGear && !isEq ? equipped().find((e) => e.slot === d.slot) : null;
+    const cmp = cur ? `<div class="cmp">Replacing <b style="color:${RAR[cur.r].c}">${esc(cur.n)}</b><br>${STATS.map((s) => { const dv = ((d.stats || {})[s] || 0) - ((cur.stats || {})[s] || 0); return dv ? `<span style="color:${dv > 0 ? '#42f5c8' : 'var(--red)'}">${s} ${dv > 0 ? '+' : ''}${dv}</span>` : ''; }).filter(Boolean).join(' · ') || 'Same stats'}</div>` : '';
+    openSheet(`<div class="sys" style="margin:0;--line:${rc}88">
+      <div class="itemhead">${A.itemIcon(d.icon, d.r, 84)}<div><div class="label" style="color:${rc}">${RAR[d.r || 0].n} ${SLOT_NAME[d.slot]}${d.rank ? ` · ${d.rank}-Rank` : ''}</div>
+        <div class="itn">${esc(d.n)}</div>${(x.qty || 1) > 1 ? `<div class="mono dim">Owned: ${x.qty}</div>` : ''}</div></div>
+      ${d.stats ? `<div class="itstats">${statLine(d)}</div>` : ''}
+      ${d.perk ? `<div class="itperk"><b>${PERKS[d.perk].n}</b> — ${PERKS[d.perk].d}</div>` : ''}
+      <div class="itdesc">${esc(d.desc || '')}</div>
+      ${cmp}
+      <div class="itbtns">
+        ${isGear ? `<button class="btn block" id="it-eq">${isEq ? 'Unequip' : 'Equip'}</button>` : ''}
+        ${d.use && ['resolve', 'statxp'].includes(d.use) ? `<button class="btn block" id="it-use">Use</button>` : ''}
+        ${d.use === 'heal' || d.use === 'focus' ? `<div class="mono dim" style="font-size:12px;text-align:center">Usable during story fights.</div>` : ''}
+        ${d.slot === 'key' ? `<div class="mono dim" style="font-size:12px;text-align:center">Open a gate's details to use this key.</div>` : ''}
+        ${d.slot !== 'quest' && !isEq ? `<button class="btn ghost block" id="it-sell">Salvage for ${itemValue(d)}G</button>` : ''}
+        ${d.slot === 'quest' ? `<div class="mono dim" style="font-size:12px;text-align:center">Quest item — kept for the story.</div>` : ''}
+      </div></div>`);
+    const eqb = $('#it-eq'); if (eqb) eqb.onclick = () => { S.equip[d.slot] = isEq ? null : x.id; save(); sfx.stat(); haptic(); closeSheet(); renderAll(); toast(isEq ? 'Unequipped' : `Equipped ${esc(d.n)}`); };
+    const sb = $('#it-sell'); if (sb) sb.onclick = () => { const v = itemValue(d); x.qty = (x.qty || 1) - 1; if (x.qty <= 0 || !STACK.includes(d.slot)) S.inv = S.inv.filter((i) => i !== x); S.player.gold += v; save(); sfx.coin(); closeSheet(); renderAll(); toast(`Salvaged for ${v}G`, 'gold'); };
+    const ub = $('#it-use'); if (ub) ub.onclick = () => {
+      if (d.use === 'resolve') { addResolve(d.v); takeItem(x.k); save(); closeSheet(); renderAll(); toast(`+${d.v} Resolve`); sfx.check(); }
+      else if (d.use === 'statxp') {
+        closeSheet();
+        setTimeout(() => {
+          openSheet(`<div class="sys" style="margin:0">${head('ATTRIBUTE CRYSTAL')}<div class="ov-sub" style="text-align:left">Choose a stat to receive +${d.v} XP.</div>${statSeg('STR')}<div style="height:14px"></div><button class="btn block" id="cr-ok">Absorb</button></div>`);
+          bindSegs(sheet);
+          $('#cr-ok').onclick = () => { const s = segVal(sheet, 'stat'); takeItem('crystal'); gain(0, 0, s, [MW / 2, MH / 2], d.v); save(); closeSheet(); renderAll(); flash('cyan'); };
+        }, 320);
+      }
+    };
   }
 
   function renderAll() { renderStatus(); renderQuests(); renderGates(); renderArmy(); renderShop(); renderStory(); updateDots(); }
   function updateDots() {
     const tq = todayQuests();
     $('#qdot').classList.toggle('show', S.awakened && tq.some((q) => !q.done[today()]));
-    $('#sdot').classList.toggle('show', S.player.pts > 0);
+    $('#sdot').classList.toggle('show', false);
+    $('#bdot').classList.toggle('show', !!S.bagNew);
     $('#adot').classList.toggle('show', S.pending.length > 0);
     $('#stdot').classList.toggle('show', S.awakened && !storyLock() && S.story.node !== 'END');
   }
@@ -757,7 +950,7 @@
     $$('.screen').forEach((s) => s.classList.toggle('on', s.id === 's-' + tab));
     $$('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
     const fab = $('#fab');
-    fab.classList.toggle('hide', !['quests', 'gates', 'shop'].includes(tab));
+    updFab();
     manaHueTarget = tab === 'army' ? 265 : tab === 'shop' ? 45 : tab === 'gates' ? 215 : tab === 'story' ? 330 : 195;
     if (tab === 'quests') setTimeout(() => $$('#s-quests .glitch').forEach((g) => { g.classList.remove('go'); void g.offsetWidth; g.classList.add('go'); }), 50);
     if (tab === 'status') {
@@ -806,7 +999,7 @@
     </div>`);
     bindSegs(sheet);
     const upd = () => {
-      const d = +segVal(sheet, 'diff'); $('#f-diffhint').textContent = `+${DIFF[d].xp} XP · +${DIFF[d].gold}G per clear`;
+      const d = +segVal(sheet, 'diff'); $('#f-diffhint').textContent = `+${DIFF[d].xp} XP · +${DIFF[d].gold}G · +${DIFF[d].sx} stat XP per clear`;
       $('#f-stathint').textContent = STAT_NAMES[segVal(sheet, 'stat')];
     };
     upd(); $$('[data-seg]', sheet).forEach((s) => s.addEventListener('segchange', upd));
@@ -837,7 +1030,7 @@
       ${g ? `<div class="row" style="margin-top:10px"><button class="btn ghost" id="f-del" style="color:var(--red)">Delete gate</button></div>` : ''}
     </div>`);
     bindSegs(sheet);
-    const upd = () => { const r = segVal(sheet, 'rank'); const R = GATE[r]; $('#f-rankhint').innerHTML = `${R.hint} · <span style="color:var(--cyan)">+${R.xp} XP</span> · <span style="color:var(--gold)">+${R.gold}G</span> · <span style="color:var(--violet)">+${R.ess} essence</span>`; };
+    const upd = () => { const r = segVal(sheet, 'rank'); const R = GATE[r]; $('#f-rankhint').innerHTML = `${R.hint} · <span style="color:var(--cyan)">+${R.xp} XP</span> · +${R.sx} stat XP · <span style="color:var(--gold)">+${R.gold}G</span> · <span style="color:var(--violet)">+${R.ess} essence</span>`; };
     upd(); $('[data-seg=rank]', sheet).addEventListener('segchange', upd);
     $('#f-save').onclick = () => {
       const name = $('#f-name').value.trim();
@@ -854,6 +1047,7 @@
     if (g) $('#f-del').onclick = () => confirmSheet(`Delete gate “${esc(g.name)}”?`, () => { S.gates = S.gates.filter((x) => x.id !== g.id); save(); renderGates(); });
   }
 
+  const keyFor = (g) => S.inv.filter((x) => x.k === 'key' && RANKS.indexOf(x.rank) >= RANKS.indexOf(g.rank)).sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank))[0];
   function gateDetail(g) {
     const R = GATE[g.rank], c = A.RANK_COLORS[g.rank], t = today();
     openSheet(`<div class="sys" style="margin:0;--line:${c}88">
@@ -861,11 +1055,13 @@
       <div style="width:220px;height:220px;margin:-6px auto 0">${A.gatePortal(g.seed, g.rank, { live: true })}</div>
       <div style="text-align:center;font-size:20px;font-weight:700;margin:4px 0 2px">${esc(g.name)}</div>
       <div class="mono dim" style="text-align:center;font-size:12px">Opened ${fmtDate(g.created)} · trains <span style="color:${STAT_C[g.stat]}">${STAT_NAMES[g.stat]}</span></div>
-      ${rows([['Clear reward', `+${R.xp} XP · +${R.gold}G`], ['Shade essence', `+${R.ess}`]])}
+      ${rows([['Clear reward', `+${Math.round(R.xp * (g.keyed ? 1.5 : 1))} XP · +${Math.round(R.gold * (g.keyed ? 1.5 : 1))}G`], ['Stat training', `+${Math.round(R.sx * (g.keyed ? 1.5 : 1))} ${g.stat} XP`], ['Shade essence', `+${R.ess + (g.keyed ? 1 : 0)}`], ...(g.keyed ? [['Gate Key', '<span style="color:var(--gold)">USED · loot guaranteed</span>']] : [])])}
+      ${!g.keyed && keyFor(g) ? `<button class="btn gold block" id="f-key" style="margin-bottom:10px">Use ${keyFor(g).rank}-Rank Gate Key</button>` : ''}
       <button class="btn block" id="f-clear" style="border-color:${c};box-shadow:0 0 18px ${c}66">Clear gate</button>
       <div class="row" style="margin-top:10px"><button class="btn ghost" id="f-edit">Edit</button></div>
     </div>`);
     $('#f-clear').onclick = () => clearGate(g.id);
+    const kb = $('#f-key'); if (kb) kb.onclick = () => { const k = keyFor(g); k.qty--; if (k.qty <= 0) S.inv = S.inv.filter((x) => x !== k); g.keyed = 1; save(); sfx.coin(); flash('cyan'); haptic(2); toast('Gate key used — rewards boosted'); gateDetail(g); renderGates(); };
     $('#f-edit').onclick = () => { closeSheet(); setTimeout(() => gateSheet(g), 300); };
   }
 
@@ -980,22 +1176,18 @@
     else if (act === 'titlehint') toast(`Locked — ${esc(t.dataset.t)}`);
     else if (act === 'settings') settingsSheet();
     else if (act === 'tab') go(t.dataset.tab);
-    else if (act === 'alloc') alloc(t.dataset.s, t);
+    else if (act === 'bag') { go('shop'); }
+    else if (act === 'item') itemSheet(t.dataset.id);
+    else if (act === 'bagtab') { bagTab = t.dataset.t; renderShop(); updFab(); }
+    else if (act === 'bagfilter') { bagFilter = t.dataset.f; renderShop(); }
+    else if (act === 'storebuy') storeBuy(t.dataset.k, t);
     else if (act === 'readstory') openStory();
   });
   $('#fab').addEventListener('click', () => {
     sfx.tap(); haptic();
-    if (currentTab === 'quests') questSheet(); else if (currentTab === 'gates') gateSheet(); else if (currentTab === 'shop') rewardSheet();
+    if (currentTab === 'quests') questSheet(); else if (currentTab === 'gates') gateSheet(); else if (currentTab === 'shop' && bagTab === 'shop') rewardSheet();
   });
 
-  function alloc(s, btn) {
-    if (S.player.pts <= 0) return;
-    S.player.pts--; S.player.alloc[s]++; save();
-    const c = centerOf(btn); burst(c[0], c[1], STAT_C[s], 18); floatText(c[0], c[1] - 20, `${s} +1`, STAT_C[s]);
-    sfx.stat(); haptic();
-    renderStatus();
-    const v = $(`[data-stat=${s}]`); if (v) { v.classList.add('pop'); }
-  }
   function buy(id, btn) {
     const r = S.rewards.find((x) => x.id === id); if (!r) return;
     if (S.player.gold < r.cost) { toast('Not enough gold', 'red'); return; }
@@ -1103,7 +1295,7 @@
      STORY ENGINE
      ============================================================ */
   const ST = window.STORY;
-  const SCENE_COST = 2;
+  const SCENE_COST = 1;
   const BOND_KEYS = ['ines', 'kaito', 'oye'];
   const ALLY_FX = {
     ines: { n: 'Ines', d: 'Heals you every 3rd turn', c: '#3fe0c5' },
@@ -1160,6 +1352,10 @@
     if (eff.dreadSet !== undefined) st.dread = eff.dreadSet;
     if (eff.affRandom) { const met = BOND_KEYS.filter((k) => st.met[k]); if (met.length) { const k = met[Math.floor(Math.random() * met.length)]; st.aff[k] = clamp(st.aff[k] + eff.affRandom, -5, 10); journal(`${ST.CAST[k].n} drifted away (−1 bond)`); } }
     if (eff.shade) S.pending.push({ seed: eff.shade.seed, rank: eff.shade.rank, source: eff.shade.source });
+    if (eff.item) for (const [k, q] of eff.item) { const d = addItem(k, q || 1); lootBanner(d); journal(`Received: ${d.n}`); }
+    if (eff.gear) { const g = genGear(eff.gear, 1); lootBanner(g); journal(`Received: ${g.n}`); }
+    if (eff.take) { takeItem(eff.take); journal(`Used: ${(ITEMDB[eff.take] || {}).n || eff.take}`); }
+    if (eff.sx) for (const [s, v] of Object.entries(eff.sx)) gain(0, 0, s, at || [MW / 2, MH * 0.45], v);
   }
 
   function applyOnce(id, eff) {
@@ -1173,6 +1369,7 @@
     journal(`${ST.CHAPTERS[i].n} complete`);
     log(`Story: <b>${esc(ST.CHAPTERS[i].n)}</b> complete`);
     gain(40 + i * 30, 20 + i * 15, null, [MW / 2, MH / 2]);
+    if (chId !== 'E') { const g = genGear(rankOf(levelInfo().L), 1); lootBanner(g); journal(`Chapter reward: ${g.n}`); }
   }
 
   /* ---------------- reader ---------------- */
@@ -1250,7 +1447,7 @@
       act.innerHTML = `<button class="btn danger block" data-r="fight">⚔ Engage: ${esc(fillName(e.n))}</button>`;
     } else if (sc.choices) {
       act.innerHTML = sc.choices.map((c, i) => {
-        const ok = !c.req || c.req(st, S.player);
+        const ok = !c.req || c.req(st, S.player, has);
         let tag = '';
         if (c.check) {
           const v = statVal(c.check.stat), p = checkChance(c.check);
@@ -1294,7 +1491,7 @@
         c.after(res);
         setTimeout(() => { ok ? (sfx.check(), burst(at[0], at[1], STAT_C[ch.check.stat], 30)) : (sfx.warn(), shake(rd)); haptic(ok ? 1 : 3); }, 350);
         journal(`${sc.title}: ${ch.t.replace(/\s*\(.*\)$/, '')} — ${ch.check.stat} check ${ok ? 'passed' : 'failed'}`);
-        setTimeout(() => { applyEff(ok ? ch.eff : ch.failEff, at); advance(ok ? ch.to : ch.fail || ch.to); }, 1400);
+        setTimeout(() => { applyEff(ok ? ch.eff : ch.failEff, at); if (ok) gain(0, 0, ch.check.stat, at, 10); save(); advance(ok ? ch.to : ch.fail || ch.to); }, 1400);
       } else {
         journal(`${sc.title}: ${ch.t.replace(/\s*\(.*\)$/, '')}`);
         applyEff(ch.eff, at);
@@ -1356,8 +1553,9 @@
       e.hp = Math.round(30 + pwr * 0.7); e.atk = Math.round(5 + levelInfo().L * 0.45);
     }
     const allies = (typeof def.allies === 'function' ? def.allies(S.story) : def.allies) || [];
+    if (def.mod) { const m = def.mod(S.story); if (m.hp) e.hp = Math.max(40, e.hp + m.hp); }
     const maxHp = 30 + statVal('VIT') * 3 + (allies.includes('ines') ? 15 : 0);
-    F = { def, e, ehp: e.hp, hp: maxHp, maxHp, round: 0, focus: 0, reveal: 0, summoned: false, allies, intent: null, done: false };
+    F = { def, e, ehp: e.hp, hp: maxHp, maxHp, round: 0, focus: 0, reveal: 0, summoned: false, allies, intent: null, done: false, perks: gearPerks(), used: { STR: 0, AGI: 0, INT: 0, WIL: 0 } };
     rollIntent();
     fx.innerHTML = `
       <div class="ft-enemy"><div class="ft-art">${enemyArt(e)}</div>
@@ -1369,12 +1567,13 @@
       <div class="ft-me"><div class="bar-meta"><span>${esc(pname())}</span><span class="ft-hpt"></span></div><div class="bar ft-pbar"><i></i></div></div>
       <div class="ft-actions">
         ${[['strike', 'STR', 'Strike'], ['evade', 'AGI', 'Evade'], ['focus', 'INT', 'Focus'], ['endure', 'WIL', 'Endure']].map(([k, s, l]) => `<button class="ft-act" data-a="${k}" style="--c:${STAT_C[s]}"><span class="g">${A.glyph(s, 18)}</span><b>${l}</b><small>${s} ${statVal(s)}</small></button>`).join('')}
-        <button class="ft-act summon" data-a="summon" ${S.shades.length ? '' : 'disabled'}><b>${S.shades.length ? '◆ Summon Shade' : '◆ No shades bound'}</b><small>${S.shades.length ? 'Once per fight' : 'Clear gates to bind shades'}</small></button>
+        <button class="ft-act summon" data-a="summon" ${S.shades.length ? '' : 'disabled'}><b>${S.shades.length ? '◆ Summon' : '◆ No shades'}</b><small>${S.shades.length ? 'Once per fight' : 'Bind shades first'}</small></button>
+        <button class="ft-act itm" data-a="item"><b>✚ Item</b><small class="itc"></small></button>
       </div>`;
     fx.classList.add('on'); fx.classList.remove('won', 'lost');
     flash('red'); sfx.warn(); haptic(2);
     updFight();
-    fx.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => act(b.dataset.a)));
+    fx.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => (b.dataset.a === 'item' ? itemPicker() : act(b.dataset.a))));
   }
   function rollIntent() {
     const w = F.e.w; let r = Math.random(), k = 'attack';
@@ -1394,6 +1593,10 @@
       ? `NEXT: <b class="it-${F.intent}">${ic} ${F.intent === 'special' ? spName : nm}</b>${F.focus ? ' · <span style="color:var(--INT)">FOCUSED</span>' : ''}`
       : `NEXT: <b>? ? ?</b>${F.focus ? ' · <span style="color:var(--INT)">FOCUSED</span>' : ''}`;
     fx.querySelector('[data-a=summon]').disabled = !S.shades.length || F.summoned;
+    const cons = S.inv.filter((x) => ['heal', 'tonic', 'clinic_kit'].includes(x.k));
+    const n = cons.reduce((a2, x) => a2 + (x.qty || 1), 0);
+    fx.querySelector('[data-a=item]').disabled = !n;
+    fx.querySelector('.itc').textContent = n ? `${n} usable` : 'None';
   }
   function flog(t, cls = '') {
     const l = fx.querySelector('.ft-log'); const d = document.createElement('div'); d.className = cls; d.innerHTML = t;
@@ -1415,23 +1618,35 @@
     noise(0, 0.25, 0.3, 300, 1); haptic(2);
     return dmg;
   }
+  function itemPicker() {
+    if (!F || F.done || F.busy) return;
+    const cons = S.inv.filter((x) => ['heal', 'tonic', 'clinic_kit'].includes(x.k));
+    const pk = document.createElement('div'); pk.className = 'ft-picker';
+    pk.innerHTML = cons.map((x) => { const d = def(x); return `<button data-k="${x.k}">${A.itemIcon(d.icon, d.r, 34)}<span>${esc(d.n)}<small>${esc(d.desc)}</small></span><b>×${x.qty || 1}</b></button>`; }).join('') + '<button data-k="" class="cancel">Cancel</button>';
+    fx.appendChild(pk);
+    pk.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; pk.remove(); if (b.dataset.k) act('item:' + b.dataset.k); };
+  }
   function act(a) {
     if (!F || F.done || F.busy) return;
     F.busy = true; F.round++;
     const STR = statVal('STR'), AGI = statVal('AGI'), INT = statVal('INT'), WIL = statVal('WIL');
     const strikeBase = () => (4 + STR * 0.6) * rnd(0.85, 1.15);
+    const P = F.perks, statOf = { strike: 'STR', evade: 'AGI', focus: 'INT', endure: 'WIL' };
+    if (statOf[a]) F.used[statOf[a]]++;
     const it = F.intent, atk = F.e.atk;
     let incoming = it === 'attack' ? atk * rnd(0.85, 1.15) : it === 'heavy' ? atk * 1.8 : it === 'special' ? (F.e.special === 'storm' ? atk * 1.3 : atk * 0.8) : 0;
     const guarded = it === 'guard';
     if (a === 'strike') {
       if (Math.random() < 0.9) {
         let d = strikeBase() * (F.focus ? 1.8 : 1);
+        if (P.includes('crit') && Math.random() < 0.15) { d *= 1.7; flog('<b style="color:#ffcc4d">CRITICAL!</b>'); }
         if (guarded && !F.focus) { d *= 0.35; flog(`Your strike glances off its guard.`); } else flog(F.focus ? `<b style="color:var(--STR)">Precise strike!</b> You hit the opening.` : `You strike.`);
-        hitEnemy(d, F.focus ? '#ffcc4d' : STAT_C.STR);
+        const dealt = hitEnemy(d, F.focus ? '#ffcc4d' : STAT_C.STR);
+        if (P.includes('leech')) { const h = Math.round(dealt * 0.2); F.hp = Math.min(F.maxHp, F.hp + h); }
       } else flog(`You swing wide and miss.`);
       F.focus = 0;
     } else if (a === 'evade') {
-      let ch = clamp(0.35 + (AGI - 10) * 0.035, 0.3, 0.85) + (it === 'heavy' ? 0.2 : 0);
+      let ch = clamp(0.35 + (AGI - 10) * 0.035, 0.3, 0.85) + (it === 'heavy' ? 0.2 : 0) + (P.includes('swift') ? 0.12 : 0);
       if (it === 'special' && F.e.special === 'storm') { incoming *= 0.5; flog(`The storm is everywhere. You only half dodge it.`); ch = 0; }
       if (incoming && Math.random() < ch) { incoming = 0; flog(`<b style="color:var(--AGI)">Evaded!</b> You slip past and counter.`); hitEnemy(strikeBase() * 0.55, STAT_C.AGI); }
       else if (incoming && ch) flog(`Too slow — it catches you.`);
@@ -1444,6 +1659,12 @@
       const h = Math.round(3 + WIL * 0.35); F.hp = Math.min(F.maxHp, F.hp + h);
       const [x, y] = centerOf(fx.querySelector('.ft-pbar')); floatText(x, y - 40, `+${h}`, '#42f5c8');
       flog(`<b style="color:var(--WIL)">You brace and breathe.</b> +${h} HP.`);
+    } else if (a.startsWith('item:')) {
+      const k = a.slice(5), d = ITEMDB[k];
+      takeItem(k);
+      if (d.use === 'heal') { F.hp = Math.min(F.maxHp, F.hp + d.v); const [x, y] = centerOf(fx.querySelector('.ft-pbar')); floatText(x, y - 40, `+${d.v}`, '#42f5c8'); flog(`<b style="color:#42f5c8">${esc(d.n)}.</b> +${d.v} HP.`); }
+      if (d.use === 'focus') { F.focus = 1; F.reveal = 3; flog(`<b style="color:var(--INT)">${esc(d.n)}.</b> Everything slows down.`); }
+      sfx.check(); save();
     } else if (a === 'summon') {
       F.summoned = true;
       const w = { E: 1, D: 2, C: 4, B: 7, A: 11, S: 16 };
@@ -1464,7 +1685,7 @@
       if (F.ehp <= 0) return endFight(true);
       if (guarded) flog(`${esc(F.e.n)} braces behind its guard.`, 'en');
       else if (incoming) {
-        const d = hurtMe(incoming);
+        const d = hurtMe(incoming * (F.perks.includes('ward') ? 0.85 : 1));
         const verb = it === 'heavy' ? 'lands a crushing blow' : it === 'special' ? (F.e.special === 'drain' ? 'drains your strength' : 'unleashes an ash storm') : 'hits you';
         flog(`${esc(F.e.n)} ${verb}. <b style="color:var(--red)">-${d}</b>`, 'en');
         if (it === 'special' && F.e.special === 'drain') { F.ehp = Math.min(F.e.hp, F.ehp + 8); flog(`It heals 8.`, 'en'); }
@@ -1477,6 +1698,8 @@
   function endFight(won) {
     F.done = true; updFight();
     const res = F.def[won ? 'win' : 'lose'];
+    const topStat = Object.entries(F.used).sort((x, y) => y[1] - x[1])[0][0];
+    gain(0, 0, topStat, null, won ? 25 : 10); gain(0, 0, 'VIT', null, won ? 15 : 5);
     S.story.lastFight = won ? 'win' : 'lose';
     if (won) { S.story.wins = (S.story.wins || 0) + 1; fx.classList.add('won'); flash(); sfx.clear(); haptic(3); const [x, y] = centerOf(fx.querySelector('.ft-art')); burst(x, y, '#4fd8ff', 90, 2); }
     else { fx.classList.add('lost'); flash('red'); sfx.warn(); haptic(3); }
@@ -1486,6 +1709,7 @@
     const banner = document.createElement('div'); banner.className = 'ft-banner';
     banner.innerHTML = `<div class="ov-big" style="${won ? '' : 'color:#fff;text-shadow:0 0 20px var(--red)'}">${won ? 'VICTORY' : 'DEFEATED'}</div>
       <div class="ov-sub">${won ? `${esc(F.e.n)} has fallen.` : 'The story continues — but not the way you wanted.'}</div>
+      <div class="mono" style="font-size:13px;margin-bottom:14px"><span style="color:${STAT_C[topStat]}">+${won ? 25 : 10} ${topStat}</span> · <span style="color:${STAT_C.VIT}">+${won ? 15 : 5} VIT</span> <span class="dim">(stat XP from fighting)</span></div>
       <button class="btn ${won ? '' : 'danger'} block">Continue</button>`;
     fx.appendChild(banner);
     banner.querySelector('button').onclick = () => {
@@ -1511,9 +1735,9 @@
         <div class="sc-body">
           <div class="label">${done ? 'ACT I COMPLETE' : st.dread >= 3 ? '<span style="color:var(--red)">PENALTY INTERLUDE</span>' : `${esc(ch.n)} · ${esc(ch.t)}`}</div>
           <div class="sc-title">${done ? 'To be continued in Act II' : st.dread >= 3 ? 'The Hollow Hour' : esc(sc.title)}</div>
-          <div class="resolve"><span class="label">Resolve</span><div class="pips">${Array.from({ length: 8 }, (_, i) => `<i class="${i < st.resolve ? 'on' : ''}"></i>`).join('')}</div><b class="mono">${st.resolve}</b></div>
+          <div class="resolve"><span class="label">Resolve</span><div class="pips">${Array.from({ length: 10 }, (_, i) => `<i class="${i < st.resolve ? 'on' : ''}"></i>`).join('')}</div><b class="mono">${st.resolve}</b></div>
           ${done ? '' : lock ? `<div class="sc-lock">🔒 ${esc(lock.why)}</div>` : `<button class="btn block" data-act="readstory">${st.dread >= 3 ? 'Face it' : 'Continue story'} <span class="mono" style="opacity:.6;font-size:11px">−${SCENE_COST}</span></button>`}
-          <div class="mono dim" style="font-size:11px;margin-top:8px">+1 per quest · +2–4 per gate · +2 full daily clear</div>
+          <div class="mono dim" style="font-size:11px;margin-top:8px">Each scene costs 1 · +1 per quest · +2–4 per gate · +2 full daily clear</div>
         </div>
       </div>
       ${st.dread ? `<div class="sys red">${head('DREAD', `${st.dread}/5`, '!')}<div class="dread"><div class="pips">${Array.from({ length: 5 }, (_, i) => `<i class="${i < st.dread ? 'on' : ''}"></i>`).join('')}</div><div style="font-size:13px;line-height:1.4">${dreadTxt}</div></div><div class="mono dim" style="font-size:11px;margin-top:8px">Missed days raise Dread and hurt bonds. Perfect days lower it.</div></div>` : ''}
@@ -1541,6 +1765,7 @@
   requestAnimationFrame(manaLoop);
   if (!S.awakened) { renderAll(); go('status'); awaken(); }
   else {
+    if (S.migratedPts) { addItem('crystal', S.migratedPts); toast(`Stats upgraded: unspent points became ${S.migratedPts} Attribute Crystal${S.migratedPts > 1 ? 's' : ''}`, 'gold'); S.migratedPts = 0; save(); }
     rollover(); renderAll(); go('status');
     if (S.pending.length) bindCeremony();
     checkTitles();

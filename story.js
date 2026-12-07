@@ -1,8 +1,12 @@
 /* ============================================================
    THE SYSTEM — Story, Act I: "The Last Lantern"
-   Scenes unlock with Resolve (earned from quests/gates) and level.
-   Text entries: string, or { if: (s) => bool, t: string }.
-   {name} is replaced with the player's name.
+   Part 1: cast, enemies, chapters, story items, Prologue, Chapter 1.
+   Scene format:
+     text: [string | { if: (s) => bool, t: string }]   ({name} = player)
+     choices: [{ t, to, eff, req: (s, p, has) => bool, reqLabel, check: {stat, dc}, fail, failEff }]
+     fight: { enemy, win, lose, allies }   next: id | (s) => id   end: chapterId
+   eff keys: aff, set, met, gold, xp, dread, dreadSet, goldPct, affRandom,
+             shade, item: [[key, qty]], gear: rank, take: key, sx: {STAT: n}
    ============================================================ */
 (function () {
   'use strict';
@@ -13,15 +17,21 @@
     oye: { n: 'Oyelaran "Oye" Adeyemi', role: 'Broker · Lost & Found', color: '#ff8a3d', seed: 4419, hair: 'locs', acc: 'glasses' },
     seraphine: { n: 'Seraphine Holt', role: 'Covenant Guild master', color: '#ff3b5c', seed: 6603, hair: 'long', acc: 'none' },
     teo: { n: 'Teo Valcourt', role: 'Former bearer', color: '#8fd0ff', seed: 3131, hair: 'short', acc: 'none' },
+    dmitri: { n: 'Dmitri Volkov', role: 'Salvage foreman', color: '#9fb4d4', seed: 5150, hair: 'short', acc: 'scar' },
+    mendez: { n: 'Agent Lucía Mendez', role: 'Hunter Association', color: '#5ab8ff', seed: 2718, hair: 'long', acc: 'glasses' },
   };
 
   const ENEMIES = {
     ashmites: { n: 'Ashmite Swarm', hp: 34, atk: 5, rank: 'E', seed: 3110, w: { attack: 0.6, heavy: 0.15, guard: 0.25 }, intro: 'A carpet of grey, chittering bodies spills from the cracks.' },
+    gutterhound: { n: 'Gutter Hound', hp: 44, atk: 6, rank: 'E', seed: 4242, w: { attack: 0.55, heavy: 0.25, guard: 0.2 }, intro: 'It climbs out of a washing machine drum, all ribs and wet fur, and it is far too big for the drum.' },
     kaito_spar: { n: 'Kaito Brennan-Mori', hp: 58, atk: 7, rank: 'C', who: 'kaito', w: { attack: 0.5, heavy: 0.2, guard: 0.3 }, intro: 'Kaito rolls his shoulders. "I will go easy. Probably."' },
+    wraiths: { n: 'Platform Wraiths', hp: 62, atk: 8, rank: 'C', seed: 61616, w: { attack: 0.55, heavy: 0.2, guard: 0.25 }, intro: 'Commuters made of smoke drift off the platform toward you, still holding phantom coffee cups.' },
     matron: { n: 'The Hollow Matron', hp: 88, atk: 10, rank: 'B', seed: 77410, special: 'drain', w: { attack: 0.45, heavy: 0.2, guard: 0.15, special: 0.2 }, intro: 'Something tall unfolds from between the carriages, wearing a conductor\'s coat over too many ribs.' },
+    mirefang: { n: 'Mirefang', hp: 72, atk: 10, rank: 'C', seed: 31337, special: 'drain', w: { attack: 0.5, heavy: 0.2, guard: 0.15, special: 0.15 }, intro: 'The pond stands up. It has a jaw like a bear trap and moss for eyes.' },
     enforcer: { n: 'Enforcer Haldis Rook', hp: 76, atk: 11, rank: 'C', who: 'enforcer', w: { attack: 0.5, heavy: 0.25, guard: 0.25 }, intro: 'Rook cracks her knuckles. Covenant brass gleams on every finger.' },
     sentinel: { n: 'Glass Sentinel', hp: 82, atk: 12, rank: 'B', seed: 55021, w: { attack: 0.5, heavy: 0.2, guard: 0.3 }, intro: 'The mirrored wall peels away and walks toward you.' },
     kaito_duel: { n: 'Kaito, Unrestrained', hp: 98, atk: 13, rank: 'B', who: 'kaito', w: { attack: 0.45, heavy: 0.3, guard: 0.25 }, intro: 'Gold light crawls up his arms. He is not holding back now.' },
+    ashspawn: { n: 'Ash-Born Stairwarden', hp: 92, atk: 12, rank: 'A', seed: 80085, w: { attack: 0.45, heavy: 0.3, guard: 0.25 }, intro: 'It fills the stairwell from wall to wall: a knight made of burned furniture and somebody\'s doorbell.' },
     warden: { n: 'The Warden of Ash', hp: 150, atk: 14, rank: 'S', seed: 99991, special: 'storm', w: { attack: 0.4, heavy: 0.25, guard: 0.1, special: 0.25 }, intro: 'The ash takes the shape of a man carrying a lantern of his own. Its light is the color of a bruise.' },
     hollow: { n: 'Hollow {name}', hp: 0, atk: 0, rank: 'C', seed: 0, mirror: true, w: { attack: 0.5, heavy: 0.25, guard: 0.25 }, intro: 'It wears your face. It moves the way you move on the days you give up.' },
   };
@@ -36,52 +46,185 @@
     { id: 'E', n: 'Epilogue', t: 'Eleven Lights', minLv: 14, start: 'ep' },
   ];
 
+  /* Story items. slot: weapon | armor | acc | cons | quest. r: rarity 0–4. */
+  const ITEMS = {
+    dmitri_hook: { n: 'Salvager\'s Hook', slot: 'weapon', r: 0, icon: 'axe', stats: { STR: 1 }, desc: 'Dmitri\'s old pry-hook. Ugly, heavy, and it has never once broken.' },
+    clinic_kit: { n: 'Clinic 9 Field Kit', slot: 'cons', r: 1, icon: 'kit', use: 'heal', v: 45, desc: 'Ines packed it herself. Use in a fight to restore 45 HP. Some story choices can use it too.' },
+    ironbough_jacket: { n: 'Ironbough Jacket', slot: 'armor', r: 1, icon: 'coat', stats: { VIT: 2, WIL: 1 }, desc: 'Kaito "forgot" it on a dumpster. The lining is warded.' },
+    rail_map: { n: 'Rail Yard Map', slot: 'quest', r: 1, icon: 'scroll', desc: 'Oye\'s hand-drawn map of an unregistered red gate. Smells faintly of oranges.' },
+    conductor_punch: { n: 'Conductor\'s Punch', slot: 'acc', r: 2, icon: 'charm', stats: { INT: 2, AGI: 1 }, perk: 'crit', desc: 'A ticket punch from the Hollow Matron\'s coat. It clicks when something is about to go wrong.' },
+    rin_arrow: { n: 'Rin\'s Silver Arrowhead', slot: 'acc', r: 1, icon: 'amulet', stats: { AGI: 2 }, desc: 'Rin pressed it into your hand and wouldn\'t take it back.' },
+    rook_rings: { n: 'Rook\'s Brass', slot: 'weapon', r: 1, icon: 'fist', stats: { STR: 2, VIT: 1 }, desc: 'Covenant knuckle-rings. Still warm.' },
+    bloomroot: { n: 'Bloomroot', slot: 'quest', r: 2, icon: 'leaf', desc: 'A root that glows faintly blue. It only grows where a bearer once bled.' },
+    glass_key: { n: 'Glass Key', slot: 'quest', r: 2, icon: 'key', desc: 'Opens a private elevator at the top of Covenant Tower.' },
+    oye_lens: { n: 'Oye\'s Spare Lens', slot: 'acc', r: 1, icon: 'ring', stats: { INT: 2 }, desc: 'A monocle that sees mana seams. "Return it someday. Or don\'t."' },
+    covenant_ledger: { n: 'Covenant Ledger', slot: 'quest', r: 3, icon: 'scroll', desc: 'Every gate Covenant ever seeded, in Seraphine\'s handwriting.' },
+    gold_thread: { n: 'Gold Thread Cord', slot: 'acc', r: 2, icon: 'amulet', stats: { WIL: 2, STR: 1 }, perk: 'ward', desc: 'Kaito tied it around your wrist. "Ironbough tradition. Don\'t make it weird."' },
+    ash_blade: { n: 'Stairwarden\'s Edge', slot: 'weapon', r: 2, icon: 'sword', stats: { STR: 3 }, perk: 'crit', desc: 'A blade pulled out of burned furniture. It hums near red gates.' },
+    teo_lantern: { n: 'Teo\'s Dark Lantern', slot: 'acc', r: 3, icon: 'lantern', stats: { WIL: 3, INT: 2 }, perk: 'leech', desc: 'The eleventh lantern, gone dark. It still remembers how to burn.' },
+  };
+
   const S = {
-    /* ---------------- PROLOGUE ---------------- */
+    /* ================= PROLOGUE ================= */
     p1: {
       ch: 'P', title: 'Night Shift', art: 'vista:nightshift',
       text: [
-        `Gate 7-East closed six hours ago. The hunters got the glory. You get the mop.`,
-        `Salvager. E-Rank. The lowest license the Association prints. Your job is to walk into a dead gate after the real hunters leave and haul out whatever didn't dissolve: mana crystals, broken weapons, sometimes people.`,
-        `"Lower chamber's yours, {name}," says Foreman Dmitri, not looking up from his tablet. "Clock out by four or I dock you."`,
-        `Down in the lower chamber, behind a collapsed wall, something is breathing cold light through the cracks.`,
+        `Gate 7-East closed six hours ago. The hunters got the glory, the news crews, the energy-drink sponsorships. You get the mop.`,
+        `Salvager. E-Rank. The lowest license the Hunter Association prints. Your job is to walk into a dead gate after the real hunters leave and haul out whatever didn't dissolve: mana crystals, broken weapons, monster teeth worth eleven cents a kilo. Sometimes people.`,
+        `The crew van smells like burnt coffee and wet rubber. Foreman Dmitri Volkov sits up front, a grey bear of a man with a scar that runs from his ear into his collar. He's been a salvager for twenty-two years. Nobody has ever asked him why he never ranked up, and he has never offered.`,
+        `Next to you, Bae Ji-ho is eating a gas-station sandwich and complaining about his landlord. Bae is nineteen, terrible at saving money, and the only person on the crew who says good morning to you.`,
+        `"Lower chamber's yours, {name}," Dmitri says without looking up from his tablet. "Bae, you're with me on the crystal seams. Clock out by four or I dock you both."`,
+        `"Generous," Bae mutters.`,
+        `"I heard that."`,
+        `The gate itself is just a dark oval hanging over a parking structure, half-transparent now, like a soap bubble about to pop. You step through and the cold hits you first, then the silence. Dead gates are always quiet. That's the part nobody warns you about.`,
+      ],
+      next: 'p1x',
+    },
+    p1x: {
+      ch: 'P', title: 'The Lower Chamber', art: 'gate:E:7700',
+      text: [
+        `The lower chamber is a cave of blue-black stone, ribbed like the inside of a whale. The hunters fought something big down here; the walls are scorched in long, clawed streaks, and there's a crater where something exploded.`,
+        `You work the way you always work. Headlamp. Gloves. Bag. Pick up crystal, check for cracks, bag it. Pick up a tooth, check if it's worth anything, it isn't, bag it anyway. Your back aches by the second hour. Your mind wanders to rent, to the gym membership you stopped using, to the list of things you keep promising yourself you'll start on Monday.`,
+        `At 3:12 a.m. your headlamp flickers.`,
+        `Not dims. Flickers, in a rhythm, like a heartbeat. You tap it. It steadies. And in the moment of darkness before it came back, you saw it: cold blue light, leaking through a crack in the far wall where the cave-in is.`,
+        `It isn't on the manifest. There's nothing behind that wall on the map the hunters filed. And the light is breathing.`,
       ],
       choices: [
-        { t: 'Squeeze through the gap', to: 'p2' },
+        { t: 'Squeeze through the gap', to: 'p1y' },
         { t: 'Radio it in first', to: 'p1b', eff: { set: ['reported'] } },
+        { t: 'Pry the rubble wider first', check: { stat: 'STR', dc: 10 }, to: 'p1hook', fail: 'p1y' },
       ],
     },
     p1b: {
-      ch: 'P', title: 'Not Paid For That', art: 'vista:nightshift',
+      ch: 'P', title: 'Not Paid For That', art: 'char:dmitri',
+      eff: { met: 'dmitri' },
       text: [
-        `"Anomalous light, lower chamber," you report.`,
-        `Static. Then Dmitri: "Is it a crystal? No? Then it's not on the manifest. Not paid for that. Sweep and get out."`,
-        `The Association logs the call anyway. Somewhere, a database remembers your name for the first time.`,
-        `You look at the gap. You squeeze through.`,
+        `"Anomalous light, lower chamber," you report. "Behind the collapse."`,
+        `Static. Then Dmitri: "Is it a crystal?"`,
+        `"I don't think so."`,
+        `"Then it's not on the manifest. Not paid for that." A pause, long enough that you think he's gone. Then, quieter: "Kid. If it's breathing, leave it alone. I mean it."`,
+        `You look at the light. You think about every Monday you didn't start anything. The Association logs the radio call anyway; somewhere in a server farm, your name gets flagged for the first time in your life.`,
+        `You squeeze through.`,
+      ],
+      next: 'p1y',
+    },
+    p1hook: {
+      ch: 'P', title: 'Leverage', art: 'gate:E:7700',
+      eff: { item: [['dmitri_hook', 1]], sx: { STR: 10 } },
+      text: [
+        `There's a pry-hook lying in the crater, half-buried: long iron, scarred handle, VOLKOV burned into the grip in neat Cyrillic. Dmitri's. He must have lost it on some job before you were born.`,
+        `You jam it into the rubble and lean. Stone grinds. Your shoulders scream. Then the slab shifts and the gap opens to a proper doorway, and the cold blue light rolls out over your boots like fog.`,
+        `You keep the hook. It feels right in your hand, like it was waiting for somebody to need it again.`,
+      ],
+      next: 'p1y',
+    },
+    p1y: {
+      ch: 'P', title: 'The Passage', art: 'lantern',
+      text: [
+        `The passage behind the collapse is too smooth. Gate caves are rough, organic, grown. This was made. The walls are fused bone, polished to a shine, and there are letters cut into them, spiraling inward, in a script you have never seen and can somehow read.`,
+        `THE FIRST WAS LIT BY A WEAVER WHO WOULD NOT REST.`,
+        `THE SECOND BY A SOLDIER WHO WOULD NOT YIELD.`,
+        `The list goes on. Twelve lines. Twelve people. The script gets shakier as it goes, like whoever carved it was running out of time.`,
+        `THE ELEVENTH BY A BOY WHO RAN INTO A FIRE TO CARRY OUT HIS NEIGHBORS.`,
+        `The twelfth line is blank.`,
+        `The passage opens into a round room, and in the center of it, on a pedestal of fused bone, sits a black iron lantern.`,
       ],
       next: 'p2',
     },
     p2: {
       ch: 'P', title: 'The Lantern', art: 'lantern',
       text: [
-        `A round room that should not exist. The walls are fused bone, polished smooth. In the center, on a pedestal, sits a black iron lantern.`,
-        `It burns without a flame. The light inside is blue and patient, like it has been waiting a long time for someone specific.`,
-        `Carved around the pedestal, in a script you somehow read: TWELVE WERE LIT. ELEVEN FELL. CARRY ME FURTHER THAN THEY DID.`,
-        `You touch it. The cold goes all the way up your arm and into your teeth.`,
+        `It burns without a flame. The light inside is blue and patient, like it has been waiting a long time for someone specific, and is only mildly disappointed that it's you.`,
+        `Carved around the pedestal: TWELVE WERE LIT. ELEVEN FELL. CARRY ME FURTHER THAN THEY DID.`,
+        `Every instinct you have says turn around. Every salvager rule says unregistered artifacts are hazmat, call it in, do not touch.`,
+        `You think about your apartment. The unopened gym bag. The online course you bought and watched one video of. The version of yourself you keep meaning to become.`,
+        `You touch it. The cold goes all the way up your arm and into your teeth and behind your eyes, and for one second you can see every single day of your life laid out like tiles on a floor, and most of them are grey.`,
         `[NOTICE] You have been selected as a Player.`,
-        `The floor splits open beneath the pedestal, and the chittering starts.`,
+        `[NOTICE] Lantern 12 of 12: lit. Bearer registered: {name}.`,
+        `Then the floor beneath the pedestal splits open, and the chittering starts. Hundreds of tiny grey bodies boil up out of the dark. Ashmites: gate scavengers, harmless alone, lethal in a swarm. They've been sleeping under the lantern, and you woke them up.`,
       ],
-      fight: { enemy: 'ashmites', win: 'p3', lose: 'p3' },
-      eff: { set: ['hasLantern'] },
+      fight: { enemy: 'ashmites', win: 'p2win', lose: 'p2lose' },
+      eff: { set: ['hasLantern'], item: [['heal', 1]] },
+    },
+    p2win: {
+      ch: 'P', title: 'Easy', art: 'lantern',
+      text: [
+        `It's easy. That's the terrifying part.`,
+        `Your body moves before you tell it to. You crush them, kick them, swat them out of the air, and every one that dies leaves a puff of grey ash that the lantern drinks like breath. By the end you're standing in a drift of it, breathing hard, not a scratch on you.`,
+        `[SYSTEM] Combat complete. Experience gained.`,
+        `Somewhere above you, the cave groans. Dead gates collapse when the core goes, and you just took the core.`,
+      ],
+      next: 'p2b',
+    },
+    p2lose: {
+      ch: 'P', title: 'Teeth', art: 'lantern',
+      text: [
+        `They're all over you. In your sleeves, your collar, your hair. You go down under the weight of them and the world becomes grey fur and tiny teeth.`,
+        `Then the lantern flares. Blue light pours out of your own skin, and every ashmite touching you just stops, crumbles, gone. You lie in the ash for a long time, bleeding from a hundred little bites, listening to the cave groan above you.`,
+        `[SYSTEM] The bearer is weak. This will be corrected.`,
+        `Dead gates collapse when the core goes. You just took the core.`,
+      ],
+      next: 'p2b',
+    },
+    p2b: {
+      ch: 'P', title: 'Collapse', art: 'gate:E:7700',
+      text: [
+        `You run. The lantern is gone from the pedestal; you don't remember picking it up, but you can feel it, a cold weight somewhere behind your ribs.`,
+        `The lower chamber is coming apart. Ceiling plates of blue stone drop like guillotines. You hear Dmitri on the radio, swearing in two languages, telling everyone to get to the exit. And then you hear Bae.`,
+        `"{name}? {name}, my leg's stuck, I can't —"`,
+        `He's twenty meters off the exit path, pinned under a crystal seam that came down when the walls shook. The exit is shrinking. You can see the parking structure through it, the van, the sodium lights. Maybe fifteen seconds.`,
+      ],
+      choices: [
+        { t: 'Lift the seam off him', check: { stat: 'STR', dc: 11 }, to: 'p2saved', fail: 'p2drag' },
+        { t: 'Drag him out, leg and all', check: { stat: 'VIT', dc: 10 }, to: 'p2saved', fail: 'p2drag' },
+        { t: 'Run. You can\'t save him.', to: 'p2ran', eff: { set: ['leftBae'], dread: 1 } },
+      ],
+    },
+    p2saved: {
+      ch: 'P', title: 'Fifteen Seconds', art: 'vista:nightshift',
+      eff: { set: ['savedBae'], xp: 20 },
+      text: [
+        `It should be impossible. The seam is the size of a car door. You lift it anyway, and something cold and blue runs down your arms while you do. Bae scrambles out, and you haul him the rest of the way with one arm around his ribs.`,
+        `You hit the concrete of the parking structure a second before the gate folds shut behind you with a sound like a church bell dropped down a well.`,
+        `Bae is laughing and crying at the same time. Dmitri stands over you both, staring, not at Bae, but at you. At your eyes.`,
+        `"Clinic," he says finally. "Both of you. Now." And then, so quietly only you can hear: "You touched it, didn't you."`,
+        `It's not a question.`,
+      ],
+      next: 'p3',
+    },
+    p2drag: {
+      ch: 'P', title: 'Almost', art: 'vista:nightshift',
+      eff: { set: ['savedBae', 'hurtBae'], xp: 10 },
+      text: [
+        `You can't do it cleanly. You get him loose, but the seam comes down on both of you on the way out, and you feel his leg go wrong under your hands.`,
+        `You hit the concrete with Bae screaming and your own shoulder dislocated, a second before the gate folds shut with a sound like a church bell dropped down a well.`,
+        `He's alive. He'll limp for months. Dmitri stands over the two of you, staring, not at Bae, but at you. At your eyes.`,
+        `"Clinic," he says. And then, so quietly only you can hear: "You touched it, didn't you."`,
+      ],
+      next: 'p3',
+    },
+    p2ran: {
+      ch: 'P', title: 'The Right Call', art: 'vista:rain',
+      text: [
+        `You run. You tell yourself it's the right call. Two dead salvagers helps nobody.`,
+        `You hit the parking structure concrete a second before the gate folds shut with a sound like a church bell dropped down a well. Dmitri goes back in. Of course he does. The gate is already closed; he just stands in the empty air where it was and doesn't move for a long time.`,
+        `They find Bae four hours later, when the Association pries the residue open. He's alive. He lost the leg.`,
+        `[SYSTEM] Noted.`,
+        `The lantern doesn't say anything else. It doesn't have to.`,
+      ],
+      next: 'p3',
     },
     p3: {
       ch: 'P', title: 'Clinic 9', art: 'char:ines',
       eff: { met: 'ines' },
       text: [
-        { if: (s) => s.lastFight === 'lose', t: `You wake to antiseptic and someone humming off-key. The last thing you remember is teeth. Lots of teeth.` },
-        { if: (s) => s.lastFight !== 'lose', t: `You wake to antiseptic and someone humming off-key. The ashmites are dead. You remember killing them, and you remember it being easy, which is the scary part.` },
-        `"Don't sit up." The medic is maybe your age, dark bob, a thin scar through one eyebrow, gloves stained to the wrist. Her badge reads INES VALCOURT · CLINIC 9.`,
-        `"Salvager brought in at five a.m., no gate-rank injuries, and yet." She taps a monitor. "Your eyes were glowing blue in your sleep. Want to tell me why?"`,
+        `You wake up to antiseptic and someone humming off-key. Clinic 9 is the kind of place salvagers end up: two rooms above a closed laundromat, a coffee machine older than you, a single medic who works every shift because nobody else will.`,
+        `"Don't sit up."`,
+        `The medic is maybe your age. Dark bob cut with kitchen scissors, a thin white scar through one eyebrow, latex gloves stained to the wrist, a hoodie with the sleeves shoved up. Her badge reads INES VALCOURT · CLINIC 9 · D-RANK (SUPPORT).`,
+        { if: (s) => s.flags.savedBae, t: `"Your friend's in the next room. He'll be fine. He keeps telling everyone you lifted a crystal seam off him with your bare hands, which is obviously the morphine talking." She pauses. "Obviously."` },
+        { if: (s) => s.flags.leftBae, t: `She doesn't mention the salvager they brought in after you. You can see him through the door crack: the sheet lies flat where his leg should be. She sees you looking and says nothing, which is worse than anything she could say.` },
+        `She sits on the edge of a rolling stool and taps a tablet. "So. E-rank salvager. No gate-rank injuries on admission. Mana count of a houseplant." She turns the tablet so you can see the monitor recording from three hours ago. Your face, asleep. Your eyelids, glowing blue from underneath.`,
+        `"Want to tell me what that is?"`,
       ],
       choices: [
         { t: 'Tell her the truth about the lantern', to: 'p4', eff: { aff: { ines: 2 }, set: ['toldInes'] } },
@@ -92,526 +235,202 @@
     p4: {
       ch: 'P', title: 'Something Like Trust', art: 'char:ines',
       text: [
-        { if: (s) => s.flags.toldInes, t: `She listens to the whole thing without interrupting. When you finish, she is very quiet. "A lantern," she says, like the word hurts. "Okay. Okay. Come back tomorrow. I'll want bloodwork."` },
-        { if: (s) => !s.flags.toldInes && !s.flags.liedInes, t: `She snorts despite herself. "Fine. Keep your secrets, glow-stick. But you come back tomorrow for bloodwork."` },
-        { if: (s) => s.flags.liedInes, t: `"I didn't give you anesthetic," she says flatly. Then she writes something on your chart and doesn't say another word.` },
-        `On your way out, a blue window opens in the corner of your vision. Nobody else can see it.`,
+        { if: (s) => s.flags.toldInes, t: `You tell her everything. The breathing light, the bone passage, the twelve lines, the lantern. You expect her to laugh, or call the Association, or both.` },
+        { if: (s) => s.flags.toldInes, t: `She doesn't. She listens to the whole thing without interrupting, and when you get to the part about the eleventh line, A BOY WHO RAN INTO A FIRE, her hand tightens on the tablet until the plastic creaks.` },
+        { if: (s) => s.flags.toldInes, t: `"A lantern," she says, like the word hurts. "Okay. Okay." She stands up too fast. "Come back tomorrow. I'll want bloodwork. Don't tell anyone else. I mean it, {name}. Not the Association. Not anyone."` },
+        { if: (s) => !s.flags.toldInes && !s.flags.liedInes, t: `You tell her it's a new energy drink. She snorts despite herself. "Fine. Keep your secrets, glow-stick. But you come back tomorrow for bloodwork, and if your eyes start doing anything else, you call me before you call anyone." She writes her personal number on your wrist in pen.` },
+        { if: (s) => s.flags.liedInes, t: `"I didn't give you anesthetic," she says flatly. "We don't have any. We haven't had any since March." She writes something on your chart, looks at you for a long moment, and doesn't say another word.` },
+        `Dmitri drives you home. He doesn't talk until he's parked outside your building, engine running, wipers going.`,
+        `"Twenty-two years ago I found a room like that," he says to the windshield. "I didn't go in. I've thought about it every day since." He reaches across you and opens your door. "Whatever it wants from you, kid, give it. Don't be me."`,
+        `In your apartment, a blue window opens in the corner of your vision. Nobody else would be able to see it.`,
         `[DAILY QUESTS ASSIGNED] Complete them. The Lantern is watching.`,
-        `For the first time in years, someone is keeping score of you.`,
+        `[SYSTEM] Rewards for discipline: strength. Penalty for neglect: see Bearer 11.`,
+        `For the first time in years, something is keeping score of you. You lie awake a long time, staring at the gym bag in the corner, until you finally get up and put on your shoes.`,
       ],
+      eff: { item: [['clinic_kit', 1]] },
       end: 'P',
     },
 
-    /* ---------------- CHAPTER 1 ---------------- */
+    /* ================= CHAPTER 1 ================= */
     c1a: {
       ch: '1', title: 'Reassessment', art: 'vista:association',
+      eff: { met: 'mendez' },
+      text: [
+        `Two weeks of quests later, your body feels like it belongs to someone who has their life together. The System told you to get reassessed. You don't argue with the System anymore; the one time you skipped a quest, you woke up at 3 a.m. with your heart racing and the taste of ash in your mouth.`,
+        `The Hunter Association's central branch is all marble and ego: banners of S-Rank hunters three stories tall, a gift shop selling plush gate monsters, tourists taking selfies in front of a decommissioned gate frame. You take a number. You wait ninety minutes.`,
+        `The reassessment reader is a crystal column taller than you. The technician, bored, waves you up. "Palm flat. Don't move."`,
+        `You press your palm to it. The column lights up blue, then white, then flickers, stutters, and the little screen on its base prints:`,
+        `RANK: ERROR`,
+        `The technician hits it. It prints ERROR again. He calls a supervisor. The supervisor calls someone in a suit. A small crowd starts to form, the way crowds always do around anything going wrong.`,
+      ],
+      next: 'c1a2',
+    },
+    c1a2: {
+      ch: '1', title: 'The Heir', art: 'char:kaito',
       eff: { met: 'kaito' },
       text: [
-        `The Hunter Association lobby is all marble and ego. You queue for a mana reassessment like the System told you to.`,
-        `The reader is a crystal column. You press your palm to it. It flickers, stutters, and prints: RANK: ERROR.`,
-        `Behind you, someone laughs. Tall, sharp jacket with the Ironbough crest, gold stud in one ear, a face that has never been told no. "Even the machine doesn't know what to do with you, salvager."`,
-        `The clerk whispers his name like a warning: Kaito Brennan-Mori. Heir to the Ironbough guild. C-Rank at nineteen.`,
+        `Behind you, someone laughs.`,
+        `Tall, sharp tailored jacket with the Ironbough crest embroidered in gold thread, a gold stud in one ear, black hair styled to look like it isn't. He has the kind of face that has never been told no, and the kind of posture that comes from being told he's special since he could walk.`,
+        `"Even the machine doesn't know what to do with you, salvager." He looks at the dirt under your nails, your thrift-store jacket. "Maybe it's an insult. The crystal's trying to be polite."`,
+        `A couple of his guild-mates snicker. The clerk at the desk whispers his name to her coworker like a warning: Kaito Brennan-Mori. Heir to the Ironbough guild. C-Rank at nineteen. On billboards.`,
+        `The System window opens, quiet as a breath.`,
+        `[SYSTEM] Hostile intent: low. Ego: high. Recommended action: your call.`,
       ],
       choices: [
-        { t: 'Fire back', check: { stat: 'WIL', dc: 12 }, to: 'c1b', fail: 'c1b', eff: { aff: { kaito: 1 }, set: ['wonBanter'] }, failEff: { set: ['lostBanter'] } },
-        { t: 'Crush his handshake', check: { stat: 'STR', dc: 13 }, to: 'c1b', fail: 'c1b', eff: { set: ['impressedKaito'] }, failEff: { aff: { kaito: -1 } } },
-        { t: 'Ignore him completely', to: 'c1b' },
+        { t: 'Fire back', check: { stat: 'WIL', dc: 12 }, to: 'c1a3', fail: 'c1a3', eff: { aff: { kaito: 1 }, set: ['wonBanter'] }, failEff: { set: ['lostBanter'] } },
+        { t: 'Crush his handshake', check: { stat: 'STR', dc: 13 }, to: 'c1a3', fail: 'c1a3', eff: { set: ['impressedKaito'] }, failEff: { aff: { kaito: -1 } } },
+        { t: 'Ignore him completely', to: 'c1a3', eff: { set: ['ignoredKaito'] } },
       ],
+    },
+    c1a3: {
+      ch: '1', title: 'Agent Mendez', art: 'char:mendez',
+      text: [
+        { if: (s) => s.flags.wonBanter, t: `"At least the crystal had something to say about me," you tell him. "Must be hard, being exactly what everyone expected." Half the lobby hears it. Kaito's ears go red, and then, strangely, he grins, like it's been a long time since anyone bothered.` },
+        { if: (s) => s.flags.lostBanter, t: `Your comeback comes out wrong. Somebody in the queue snickers. Kaito doesn't even bother answering; he just raises an eyebrow and lets the silence do it.` },
+        { if: (s) => s.flags.impressedKaito, t: `He offers his hand, mocking. You take it, and squeeze. His knuckles pop. He hides the wince well. Not well enough. When you let go, he flexes his fingers and looks at you differently.` },
+        { if: (s) => s.flags.ignoredKaito, t: `You don't even turn around. That seems to bother him more than anything you could have said.` },
+        `"Everybody back off the reader, please." The woman in the suit has a lanyard, rectangular glasses, and silver streaks in her long black hair. AGENT L. MENDEZ · ANOMALIES DIVISION. She looks at the ERROR, then at you, the way a mechanic looks at an engine noise.`,
+        `She takes you to a side office with no windows and a very good coffee machine. "It's happened twice before in the Association's history," she says. "Both times, the hunter in question turned out to be something new. One became S-Rank. The other..." She sips. "Let's talk about the first one."`,
+        `She slides a form across the desk. PROBATIONARY HUNTER LICENSE. "Here's my offer. One solo E-gate, registered, monitored. You clear it, I upgrade you from salvager to hunter, provisional. You fail, you go back to sweeping. Either way, I learn something."`,
+        `[SYSTEM] Quest offered: Clear a gate alone. Reward: a future.`,
+      ],
+      choices: [
+        { t: 'Sign the probation form', to: 'c1g', eff: { set: ['probation'] } },
+        { t: 'Ask what happened to the other one', check: { stat: 'INT', dc: 12 }, to: 'c1mendez', fail: 'c1g', failEff: { set: ['probation'] } },
+      ],
+    },
+    c1mendez: {
+      ch: '1', title: 'The Other One', art: 'char:mendez',
+      eff: { set: ['probation', 'mendezLore'], aff: {} },
+      text: [
+        `You don't touch the pen. You ask about the second one.`,
+        `Mendez's face doesn't change, but her coffee cup stops halfway to her mouth. "Three years ago. A kid from the east side. Registered as ERROR, same as you. He was brilliant for six weeks. Cleared gates nobody his rank should have survived."`,
+        `"And then?"`,
+        `"And then he stopped showing up. Missed check-ins. Missed training. His mana readings started dropping, then they started going strange. Red." She sets the cup down. "And then a red gate opened in his apartment building, and he went in to get the neighbors out, and he never came back out. The building is still sealed. His body is in a clinic on the east side. His mind is not."`,
+        `She slides the form closer. "So when I say I want to see what you are, {name}, understand that I mean it. I don't want to watch it happen twice."`,
+        `You sign.`,
+      ],
+      next: 'c1g',
+    },
+    c1g: {
+      ch: '1', title: 'Gate E-0419', art: 'gate:E:4190',
+      text: [
+        `Gate E-0419 opened inside a 24-hour laundromat called SUDSY'S. The Association has taped it off; a bored officer waves you through. The gate itself hangs between two industrial dryers, a ripple of pale green light that smells like fabric softener and sewage.`,
+        `Mendez's voice crackles in your earpiece. "Cameras are on you. Nobody's coming in after you unless your vitals flatline. Good luck."`,
+        `Inside, the laundromat goes on forever. Rows of machines stretch into fog, doors hanging open like mouths, soap suds drifting through the air like snow. Somewhere deep in the rows, a machine is running a spin cycle, thumping, thumping, thumping, but none of these machines have power.`,
+        `You find the first clue that you aren't alone: a trail of wet pawprints, each one the size of a dinner plate, leading toward the thumping.`,
+        `You find the second clue when the thumping stops.`,
+      ],
+      choices: [
+        { t: 'Follow the tracks head-on', to: 'c1gfight' },
+        { t: 'Circle around, find high ground', check: { stat: 'AGI', dc: 12 }, to: 'c1gambush', fail: 'c1gfight' },
+      ],
+    },
+    c1gambush: {
+      ch: '1', title: 'High Ground', art: 'gate:E:4190',
+      eff: { sx: { AGI: 10 } },
+      text: [
+        `You climb the row of stacked dryers and move across the tops, quiet, in the fog. From up here you can see it: hunched over the thumping machine, pulling something out of the drum and eating it. Long body. Too many ribs. Wet grey fur.`,
+        `You get to drop on it first. That counts for a lot.`,
+      ],
+      next: 'c1gfight',
+    },
+    c1gfight: {
+      ch: '1', title: 'Spin Cycle', art: 'gate:E:4190',
+      text: [`It turns its head all the way around to look at you. It has a dog's face, mostly. The rest of it didn't get the memo.`],
+      fight: { enemy: 'gutterhound', win: 'c1gwin', lose: 'c1glose' },
+    },
+    c1gwin: {
+      ch: '1', title: 'Provisional', art: 'char:mendez',
+      eff: { gear: 'E', xp: 30 },
+      text: [
+        `The Gutter Hound collapses into a pile of grey laundry. The gate core is inside the machine it was eating from: a crystal the size of a fist, humming. When you pull it, the endless rows begin to fold up like a paper fan.`,
+        `Outside, Mendez is waiting with two coffees. She hands you one. "Nine minutes, forty seconds," she says. "The Association record for an E-gate solo by a new hunter is fourteen."`,
+        `She hands you a plastic card that's still warm from the printer. HUNTER · PROVISIONAL · RANK: UNDETERMINED. "Congratulations. You're officially a problem."`,
+        `[SYSTEM] Title progress. Loot recovered.`,
+      ],
+      next: 'c1b',
+    },
+    c1glose: {
+      ch: '1', title: 'Flatline', art: 'char:mendez',
+      eff: { dread: 0 },
+      text: [
+        `It gets you down, and it gets its teeth around your arm, and your vitals flatline for exactly four seconds. Then the lantern burns, and the Hound comes apart into grey laundry around you, and you lie on the tile and wheeze.`,
+        `Outside, Mendez has an Association medic waiting. She looks at your arm, then at her tablet, then at you. "Your vitals went to zero," she says. "Then they came back stronger than before. That's not how bodies work."`,
+        `She hands you the card anyway. HUNTER · PROVISIONAL · RANK: UNDETERMINED. "You cleared it. Barely. Train."`,
+      ],
+      next: 'c1b',
     },
     c1b: {
       ch: '1', title: 'Back Alley', art: 'char:kaito',
       text: [
-        { if: (s) => s.flags.wonBanter, t: `Your comeback lands. Half the lobby hears it. Kaito's ears go red, and then, strangely, he grins.` },
-        { if: (s) => s.flags.lostBanter, t: `Your comeback comes out wrong. Somebody in the queue snickers. Kaito doesn't even bother answering.` },
-        { if: (s) => s.flags.impressedKaito, t: `His knuckles pop under your grip. He hides the wince well. Not well enough.` },
-        `He catches you outside, in the alley behind the Association. "An ERROR doesn't happen to salvagers. So either you're a fraud, or you're something new."`,
-        `He drops his guild jacket on a dumpster. "Spar me. Right here. Prove which one."`,
+        `Kaito Brennan-Mori is waiting for you in the alley behind the Association, leaning against a dumpster with his arms folded, like he's been there an hour and would die before admitting it.`,
+        `"Nine minutes forty," he says. "Mendez showed the clip to the whole Anomalies floor. My father watched it twice." He pushes off the dumpster. "An ERROR doesn't happen to salvagers. So either you're a fraud with a trick, or you're something new."`,
+        `He drops his guild jacket on the dumpster lid. Under it he's wearing a training shirt with the sleeves cut off and about forty thousand dollars of Ironbough-forged wrist guards.`,
+        `"Spar me. Right here. No mana weapons, no guild. Just you and me. Prove which one you are."`,
+        `[SYSTEM] Optional battle. The bearer may decline.`,
       ],
       choices: [
         { t: 'Accept the spar', to: 'c1fight' },
-        { t: 'Walk away — Ines is expecting you', to: 'c1walk', eff: { aff: { kaito: -1, ines: 1 }, set: ['declinedKaito'] } },
+        { t: 'Walk away. Ines is expecting you.', to: 'c1walk', eff: { aff: { kaito: -1, ines: 1 }, set: ['declinedKaito'] } },
       ],
     },
     c1fight: {
       ch: '1', title: 'Spar', art: 'char:kaito',
-      text: [`He moves like someone who has trained since he could walk. You move like someone who has been carrying rubble for three years.`],
+      text: [
+        `He moves like someone who has trained since he could walk, every step clean, every guard textbook. You move like someone who has spent three years carrying rubble up stairs.`,
+        `A small crowd gathers at the mouth of the alley. Someone starts filming.`,
+      ],
       fight: { enemy: 'kaito_spar', win: 'c1win', lose: 'c1lose' },
     },
     c1win: {
       ch: '1', title: 'Not a Fraud', art: 'char:kaito',
-      eff: { aff: { kaito: 2 }, set: ['beatKaito'], xp: 40 },
+      eff: { aff: { kaito: 2 }, set: ['beatKaito'], xp: 40, item: [['ironbough_jacket', 1]] },
       text: [
-        `He ends up on his back in a puddle, staring at the sky like it insulted him.`,
-        `"Okay," he says finally. "Okay. Not a fraud." He takes your hand to get up and doesn't let go right away. "Ironbough runs raids every week. If you ever want to see a real gate, find me."`,
-        `He walks off without his jacket. You realize, a block later, he left it on purpose.`,
+        `He ends up on his back in a puddle, staring at the sky like it personally insulted him. The crowd at the mouth of the alley goes very quiet, and then somebody whistles.`,
+        `"Okay," Kaito says finally. "Okay. Not a fraud." He takes your hand to get up and doesn't let go right away. "Where did you learn to fight like that?"`,
+        `"Laundromat."`,
+        `He laughs, a real one, surprised out of him. "Ironbough runs raids every Thursday. If you ever want to see a real gate, a proper one, find me." He picks up his guild bag, hesitates, and walks off.`,
+        `He leaves the jacket on the dumpster. A block later you realize it wasn't an accident. The inside of the collar has a note stitched into it in gold thread: STAY ANNOYING.`,
       ],
-      end: '1',
+      next: 'c1end',
     },
     c1lose: {
       ch: '1', title: 'Stood Your Ground', art: 'char:kaito',
       eff: { aff: { kaito: 1 }, set: ['lostKaito'] },
       text: [
-        `You hit the pavement. Twice. The third time, you get back up anyway, and he stops.`,
-        `"You're bad at this," Kaito says. "But you don't stay down. That's not nothing." He tosses you a protein bar from his jacket. "Train. Then try me again."`,
+        `You hit the pavement. Then you hit it again. The third time, you get back up anyway, wobbling, fists still raised, and he stops.`,
+        `"You're bad at this," Kaito says, not unkindly. He's barely breathing hard. "Your footwork's garbage. You telegraph everything. You fight like you're angry at the floor."`,
+        `He tosses you a protein bar from his jacket. "But you don't stay down. That's not nothing. Most people in this city stay down." He picks up his bag. "Train. Then try me again."`,
         `It stings. It also feels like the start of something.`,
       ],
-      end: '1',
+      next: 'c1end',
     },
     c1walk: {
       ch: '1', title: 'Dinner at Clinic 9', art: 'char:ines',
       text: [
-        `"Coward," Kaito calls after you. It bounces off.`,
-        `Ines has instant noodles waiting in the break room and a blood sample kit she pretends not to be excited about. "Your mana count went up twelve percent since yesterday," she says. "That is not a thing that happens."`,
-        { if: (s) => s.flags.toldInes, t: `"My brother's did, though," she adds, quietly. Then she changes the subject so fast it leaves skid marks.` },
-        `You eat. She talks. It is the most normal evening you've had in a long time.`,
+        `"Coward," Kaito calls after you. It bounces off. You've been called worse by people who mattered more.`,
+        `Ines has instant noodles waiting in the clinic break room and a blood sample kit she is visibly pretending not to be excited about. She draws three vials, runs them through a centrifuge that sounds like a dying lawnmower, and stares at the readout for a long time.`,
+        `"Your mana count went up twelve percent since last week," she says. "In two weeks. That is not a thing that happens. Hunters spend years for twelve percent."`,
+        { if: (s) => s.flags.toldInes, t: `"My brother's did, though," she adds, quietly, to the readout. Then she changes the subject so fast it leaves skid marks.` },
+        `You eat noodles. She talks about her day: two broken arms, a salvager with a crystal splinter in his eye, a guy who tried to pet a gate dog. She's funny when she's tired. She's tired all the time.`,
+        `It's the most normal evening you've had in a long time.`,
+      ],
+      next: 'c1end',
+    },
+    c1end: {
+      ch: '1', title: 'The Window', art: 'lantern',
+      text: [
+        `That night, the System speaks to you in more than notices for the first time.`,
+        `[SYSTEM] Bearer progress: acceptable.`,
+        `[SYSTEM] Warning: other lanterns detected in this city. One is dark. One is held by someone who is not its bearer.`,
+        `You sit up in bed. You type into the empty air, feeling stupid: Who?`,
+        `[SYSTEM] Insufficient clearance. Continue your quests.`,
+        `Outside your window, three blocks away, a black car with tinted windows has been parked under the same streetlight for two nights now. You noticed it yesterday. Tonight, its engine is running.`,
       ],
       end: '1',
     },
-
-    /* ---------------- CHAPTER 2 ---------------- */
-    c2a: {
-      ch: '2', title: 'Lost & Found', art: 'char:oye',
-      eff: { met: 'oye' },
-      text: [
-        `The pawnshop wedged between a noodle bar and a closed bank is called LOST & FOUND. You came in to sell a cracked crystal. The owner looks at your shadow instead of your crystal.`,
-        `"That's not a lamp you're carrying, friend." Round glasses, locs tied back with copper wire, a smile like a closing deal. "That's a leash. Who's holding the other end is the interesting question."`,
-        `Oyelaran Adeyemi. Everyone calls him Oye. He sells gate intel to guilds who don't ask where it comes from.`,
-        `"There's a red gate in the old rail yard. Unregistered. Rich. I need someone who doesn't show up on Association scans." He slides a map across the counter. "Forty percent to me. Or you could be boring and report it."`,
-      ],
-      choices: [
-        { t: 'Take the job (illegal, rich)', to: 'c2r1', eff: { aff: { oye: 2 }, set: ['redPath'] } },
-        { t: 'Report it to the Association', to: 'c2l1', eff: { aff: { oye: -1 }, set: ['legalPath'] } },
-        { t: 'First, make him explain the "leash"', check: { stat: 'INT', dc: 14 }, to: 'c2lore', fail: 'c2lorefail' },
-      ],
-    },
-    c2lore: {
-      ch: '2', title: 'The Leash', art: 'lantern',
-      eff: { aff: { oye: 1 }, set: ['lanternLore'] },
-      text: [
-        `You don't let him change the subject. Eventually he sighs and pours two cups of something that smells like smoke and oranges.`,
-        `"Twelve lanterns. Old as the gates. Each picks a bearer and feeds on their discipline. You do your work, it makes you stronger. You stop..." He taps the rim of his cup. "It eats you instead. Bearers who fall too far don't die. They become wardens. Things that live inside red gates."`,
-        `"How do you know that?" He smiles. "I sold one, once. Long story. Bad ending."`,
-        `He slides the map back toward you. "So. Rail yard?"`,
-      ],
-      choices: [
-        { t: 'Take the job', to: 'c2r1', eff: { aff: { oye: 1 }, set: ['redPath'] } },
-        { t: 'Report it', to: 'c2l1', eff: { set: ['legalPath'] } },
-      ],
-    },
-    c2lorefail: {
-      ch: '2', title: 'Smooth Talker', art: 'char:oye',
-      text: [`Every question you ask, he answers with a better one. Ten minutes later you know nothing and somehow owe him a favor.`, `"So," he says. "Rail yard?"`],
-      choices: [
-        { t: 'Take the job', to: 'c2r1', eff: { aff: { oye: 1 }, set: ['redPath'] } },
-        { t: 'Report it', to: 'c2l1', eff: { set: ['legalPath'] } },
-      ],
-    },
-    c2r1: {
-      ch: '2', title: 'The Rail Yard', art: 'gate:B:7741',
-      text: [
-        `The red gate hangs between two derailed freight cars, pulsing like an infected wound. No barricade, no Association tape. Nobody knows it's here except you and a pawnbroker.`,
-        `Inside: a cathedral built out of rusted trains, carriages stacked into arches and spires. A departure board flickers with stations that don't exist.`,
-        `NOW BOARDING: NOBODY. NOW BOARDING: NOBODY.`,
-      ],
-      fight: { enemy: 'matron', win: 'c2r2', lose: 'c2r2lose' },
-    },
-    c2r2: {
-      ch: '2', title: 'Covenant Seal', art: 'gate:B:7741',
-      eff: { set: ['knowsCovenant', 'beatMatron'], xp: 80, gold: 120, shade: { rank: 'B', seed: 77410, source: 'The Hollow Matron' } },
-      text: [
-        `The Matron comes apart into ash and ticket stubs. The Lantern drinks something from the air, and a new shape stirs in your shadow. You can bind it later.`,
-        `Behind her throne of seats: a sigil burned into the steel. A hand holding a key. The Covenant Guild's mark.`,
-        `"Someone opened this gate on purpose," you say. On the comms, Oye goes very quiet. "Covenant," he says. "Of course it's Covenant. Get out of there, {name}. Now."`,
-      ],
-      end: '2',
-    },
-    c2r2lose: {
-      ch: '2', title: 'Dragged Out', art: 'char:oye',
-      eff: { aff: { oye: -1 }, gold: -60, set: ['knowsCovenant'] },
-      text: [
-        `You wake up on the floor of LOST & FOUND, wrapped in a moving blanket. Oye is counting money that used to be yours.`,
-        `"Rescue fee," he says. "Sixty. I'm being generous." He holds up a photo from his phone: a sigil burned into the gate's steel. A hand holding a key. "Someone opened that gate on purpose. Covenant Guild. Remember the name."`,
-      ],
-      end: '2',
-    },
-    c2l1: {
-      ch: '2', title: 'Raid Roster', art: 'char:kaito',
-      text: [
-        `The Association thanks you for your report and assigns you to the clearing raid... as a porter.`,
-        { if: (s) => s.aff.kaito >= 2, t: `The raid leader is Kaito. He sees your name on the roster and, for the first time, actually smiles. "Stay behind me. Or don't. I want to see what ERROR does."` },
-        { if: (s) => s.aff.kaito < 2, t: `The raid leader is Kaito. He sees your name on the roster and groans out loud. "Stay behind me and carry the bags, salvager."` },
-        `His squad: Rin, a quiet archer with silver nails; two brothers who never stop arguing. Inside the red gate, a cathedral of rusted trains. A departure board reads NOW BOARDING: NOBODY.`,
-        `Then the Matron unfolds from the dark, and the brothers stop arguing.`,
-      ],
-      fight: { enemy: 'matron', win: 'c2l2', lose: 'c2l2', allies: ['kaito'] },
-    },
-    c2l2: {
-      ch: '2', title: 'Rin', art: 'char:kaito',
-      text: [
-        { if: (s) => s.lastFight === 'win', t: `The Matron reels. Then she does something cruel: she grabs Rin and drags her toward a carriage full of black water.` },
-        { if: (s) => s.lastFight !== 'win', t: `The Matron throws you into a wall. While you're down, she grabs Rin and drags her toward a carriage full of black water.` },
-        `Kaito is ten meters away, mid-swing, fighting the boss. He can't reach Rin. You can, maybe.`,
-      ],
-      choices: [
-        { t: 'Dive for Rin', check: { stat: 'AGI', dc: 14 }, to: 'c2l3saved', fail: 'c2l3hurt' },
-        { t: 'Help Kaito finish the Matron', to: 'c2l3dead' },
-      ],
-    },
-    c2l3saved: {
-      ch: '2', title: 'Caught', art: 'char:kaito',
-      eff: { aff: { kaito: 3 }, set: ['rinSaved', 'knowsCovenant'], xp: 80, gold: 60, shade: { rank: 'B', seed: 77410, source: 'The Hollow Matron' } },
-      text: [
-        `You catch Rin's wrist a hand-width from the water. Behind you, Kaito's blade finds the Matron's spine. She comes apart into ash and ticket stubs.`,
-        `Later, outside, Kaito finds you. He doesn't say thank you. He just stands next to you a long time, and then says, "She's my cousin. Nobody else would have jumped."`,
-        `In the debris you spot a sigil burned into the steel: a hand holding a key. The Association agent photographs it, then quietly deletes the photo. You saw. Covenant Guild.`,
-      ],
-      end: '2',
-    },
-    c2l3hurt: {
-      ch: '2', title: 'Too Slow', art: 'char:kaito',
-      eff: { aff: { kaito: -1 }, set: ['rinHurt', 'knowsCovenant'], xp: 50 },
-      text: [
-        `You get a hand on her ankle, but the water gets the rest. When Kaito drags her out, she's breathing. Barely. She'll live. She won't draw a bow again.`,
-        `Kaito won't look at you. "You tried," he says, like the words are broken glass.`,
-        `In the debris: a sigil burned into steel. A hand holding a key. The Association agent deletes the photo. You saw anyway. Covenant Guild.`,
-      ],
-      end: '2',
-    },
-    c2l3dead: {
-      ch: '2', title: 'The Cost', art: 'vista:rain',
-      eff: { aff: { kaito: -3 }, set: ['rinDead', 'knowsCovenant'], xp: 80, shade: { rank: 'B', seed: 77410, source: 'The Hollow Matron' } },
-      text: [
-        `Together you bring the Matron down. It's fast. Clean. Efficient.`,
-        `When you turn around, the carriage is just still water.`,
-        `Kaito doesn't scream. That's the worst part. He walks out of the gate, past the medics, past you, and keeps walking.`,
-        `Later, in the report, a sigil gets redacted. A hand holding a key. You remember it. Covenant Guild opened that gate, and Rin paid for it.`,
-      ],
-      end: '2',
-    },
-
-    /* ---------------- CHAPTER 3 ---------------- */
-    c3a: {
-      ch: '3', title: 'Collectors', art: 'char:ines',
-      text: [
-        `Clinic 9 has its door kicked in when you arrive.`,
-        { if: (s) => s.dread >= 2, t: `You're late. You've been late a lot lately. Ines is on the floor holding a split lip, and she looks at you like she stopped expecting you to show up.` },
-        { if: (s) => s.dread < 2, t: `Ines is standing between three people in Covenant grey and a locked medicine cabinet, chin up, hands shaking.` },
-        `The leader is a broad woman with brass rings on every finger. "Haldis Rook. Covenant Collections. Miss Valcourt owes eleven thousand for her brother's care, and the Guild has decided it's due tonight."`,
-        `Rook notices you. Notices your shadow. Her smile changes. "Oh. Seraphine will want to meet you."`,
-      ],
-      choices: [
-        { t: 'Pay part of it yourself (300G)', req: (s, g) => g.gold >= 300, reqLabel: 'Needs 300G', to: 'c3paid', eff: { gold: -300, aff: { ines: 3 } } },
-        { t: 'Fight them off', to: 'c3fight' },
-        { t: 'Find a loophole in the contract', check: { stat: 'INT', dc: 16 }, to: 'c3talk', fail: 'c3fight' },
-        { t: 'This isn\'t your problem. Leave.', to: 'c3left', eff: { aff: { ines: -4 }, set: ['abandonedInes'] } },
-      ],
-    },
-    c3paid: {
-      ch: '3', title: 'Down Payment', art: 'char:ines',
-      eff: { set: ['paidDebt'] },
-      text: [
-        `You transfer everything you've saved. Rook counts it twice. "That buys a month." She leaves a card on the counter: a hand holding a key.`,
-        `Ines stares at you. "That was your rent," she says. "That was your whole... you idiot." She hugs you so hard your ribs creak.`,
-      ],
-      next: 'c3b',
-    },
-    c3talk: {
-      ch: '3', title: 'Fine Print', art: 'char:ines',
-      eff: { aff: { ines: 2, oye: 1 }, set: ['outsmartedRook'] },
-      text: [
-        `You read the contract twice. Clause 14(c): Covenant can't collect on a patient's debt while the patient is in a gate-induced coma, because the Guild is legally liable for the gate.`,
-        `"Your Guild opened the gate that put Teo in that bed," you say. "Collect, and I send this to every news site in the city."`,
-        `Rook's smile doesn't move. Her eyes do. "Clever," she says, and leaves. Ines looks at you like you just pulled a sword out of a stone.`,
-      ],
-      next: 'c3b',
-    },
-    c3fight: {
-      ch: '3', title: 'Collections', art: 'char:ines',
-      text: [`Rook sends her two goons out to the street with a flick of her fingers. "Let's do this outside. I hate paperwork."`],
-      fight: { enemy: 'enforcer', win: 'c3won', lose: 'c3lost' },
-    },
-    c3won: {
-      ch: '3', title: 'Message Sent', art: 'char:ines',
-      eff: { aff: { ines: 2 }, set: ['foughtCovenant'], xp: 90 },
-      text: [
-        `Rook goes down on the wet pavement and stays down. Her goons decide they have somewhere else to be.`,
-        `"You just declared war on the biggest guild in the city," Ines says, pressing ice to your knuckles. "For me." She doesn't sound angry. She sounds like nobody has done that before.`,
-      ],
-      next: 'c3b',
-    },
-    c3lost: {
-      ch: '3', title: 'Repossessed', art: 'vista:rain',
-      eff: { aff: { ines: -1 }, set: ['foughtCovenant', 'lostTeoFile'] },
-      text: [
-        `You're on the pavement. Rook steps over you, holding a thick folder: Teo Valcourt's medical file.`,
-        `"Collateral," she says. "Seraphine will be in touch."`,
-        `Ines helps you up. She doesn't blame you. Somehow that's worse.`,
-      ],
-      next: 'c3b',
-    },
-    c3left: {
-      ch: '3', title: 'Walking Away', art: 'vista:rain',
-      text: [
-        `You turn around and walk out. Behind you, something glass breaks.`,
-        `The Lantern is very quiet for the rest of the night. It doesn't feel like approval.`,
-        `[SYSTEM] Bond weakened: Ines Valcourt.`,
-      ],
-      end: '3',
-    },
-    c3b: {
-      ch: '3', title: 'Teo', art: 'char:teo',
-      eff: { met: 'teo' },
-      text: [
-        `She takes you to the back room. A young man in a hospital bed, wired to a dozen machines. Same dark hair. Same scar through the eyebrow, mirrored.`,
-        `"Teo. My little brother. Three years ago a red gate opened in our building. He went in to get the neighbors out." She swallows. "His eyes glowed blue the week before. Just like yours."`,
-        { if: (s) => s.flags.toldInes, t: `"When you told me about the lantern, I almost threw up. He had one too. It went in with him. It never came out."` },
-        { if: (s) => s.flags.lanternLore, t: `You remember what Oye said. Bearers who fall too far become wardens. Something inside a red gate is wearing Teo's discipline like a coat.` },
-        `"Promise me something," she says. "If you ever find that gate again..."`,
-      ],
-      choices: [
-        { t: '"I\'ll bring him back."', to: 'c3end', eff: { aff: { ines: 2 }, set: ['promiseTeo'] } },
-        { t: 'Hold her hand. Say nothing.', to: 'c3end', eff: { aff: { ines: 1 } } },
-      ],
-    },
-    c3end: {
-      ch: '3', title: 'Promises', art: 'char:teo',
-      text: [
-        { if: (s) => s.flags.promiseTeo, t: `She laughs, wet and shaky. "Don't promise things you can't do." But she doesn't let go of your hand.` },
-        { if: (s) => !s.flags.promiseTeo, t: `You sit with her until the machines are the only sound left.` },
-        `On the way home, a black car keeps pace with you for three blocks. The window rolls down an inch. A gloved hand drops an envelope at your feet. Inside: a glass key and an address at the top of the Covenant Tower.`,
-      ],
-      end: '3',
-    },
-
-    /* ---------------- CHAPTER 4 ---------------- */
-    c4a: {
-      ch: '4', title: 'The Glass Tower', art: 'char:seraphine',
-      eff: { met: 'seraphine' },
-      text: [
-        { if: (s) => s.flags.foughtCovenant, t: `You don't go willingly. Four Covenant hunters meet you at your door, very politely, and very armed.` },
-        { if: (s) => !s.flags.foughtCovenant, t: `The glass key opens a private elevator. It rises so fast your ears pop.` },
-        `The top of Covenant Tower is one room, all glass, the whole city glittering underneath. Seraphine Holt is pouring tea. Silver hair to her waist, a red suit, eyes the color of a closing gate.`,
-        `"Bearer number twelve," she says warmly. "Do you know how long I've been looking for one of you who didn't fall?"`,
-        `She tells you everything. Covenant seeds red gates. The gates feed the Warden of Ash, the thing your predecessor became. Covenant harvests what leaks out: power, crystals, money. "We don't control it," she admits. "Yet. With a living bearer, we could."`,
-        `She slides a contract across the table. "Join us. Ines Valcourt's debt disappears tonight. You get an A-Rank license and a salary that would make your foreman cry."`,
-      ],
-      choices: [
-        { t: 'Sign it', to: 'c4signed', eff: { set: ['signed'], gold: 500, aff: { ines: -3, oye: 1 } } },
-        { t: 'Tear it up', to: 'c4refused', eff: { set: ['refused'], aff: { ines: 1 } } },
-        { t: 'Pretend to sign (become a spy)', check: { stat: 'WIL', dc: 16 }, to: 'c4spy', fail: 'c4caught' },
-      ],
-    },
-    c4signed: {
-      ch: '4', title: 'Signature', art: 'char:seraphine',
-      text: [
-        `The pen is heavy. The ink is red. Seraphine smiles like a door locking.`,
-        `By morning, Clinic 9's debt is gone and your account has more zeroes than you've ever seen. Ines calls you eleven times. You don't pick up.`,
-        `[SYSTEM] Warning: the Lantern dislikes leashes held by other hands.`,
-      ],
-      next: 'c4b',
-    },
-    c4refused: {
-      ch: '4', title: 'Torn', art: 'char:seraphine',
-      text: [
-        `You tear it in half. Then in quarters, because it felt good.`,
-        `Seraphine sips her tea. "That's fine. The Warden is waking either way. You'll come back to me when it's eating your city." She rings a little bell. "See our guest out."`,
-      ],
-      next: 'c4b',
-    },
-    c4spy: {
-      ch: '4', title: 'Double Agent', art: 'char:seraphine',
-      eff: { set: ['spy'], gold: 250 },
-      text: [
-        `You sign a name that isn't quite yours, with a hand that doesn't shake. Seraphine reads you for a long moment, and believes you.`,
-        `Over the next weeks you learn the Tower's schedules, its codes, and one thing she didn't tell you: the Warden's gate is scheduled to open downtown in nine days. On purpose.`,
-      ],
-      next: 'c4b',
-    },
-    c4caught: {
-      ch: '4', title: 'Seen Through', art: 'char:seraphine',
-      text: [`Your hand hesitates for half a second. Seraphine sighs. "Pity." The glass wall behind you peels away and starts walking.`],
-      fight: { enemy: 'sentinel', win: 'c4escaped', lose: 'c4captured' },
-    },
-    c4escaped: {
-      ch: '4', title: 'Thirty Floors', art: 'vista:tower',
-      eff: { set: ['refused', 'escapedTower'], xp: 100 },
-      text: [`The Sentinel shatters. You take the stairs, all of them, and spill out into the street at dawn. Behind you, Covenant Tower blinks every alarm it has.`],
-      next: 'c4b',
-    },
-    c4captured: {
-      ch: '4', title: 'Cell 0', art: 'vista:tower',
-      eff: { set: ['refused', 'captured'], dread: 1 },
-      text: [
-        `You wake in a glass cell. Three days pass. Seraphine visits once to tell you the Warden's gate opens in a week.`,
-        { if: (s) => s.aff.oye >= 2, t: `On the fourth night, the lights die. A familiar voice whispers through the vent: "Lost and found, friend. Mostly found." Oye gets you out.` },
-        { if: (s) => s.aff.oye < 2, t: `On the fourth night, a guard falls asleep with the keycard on his belt. You get yourself out. Nobody came.` },
-      ],
-      next: 'c4b',
-    },
-    c4b: {
-      ch: '4', title: 'Kaito\'s Choice', art: 'char:kaito',
-      text: [
-        `Kaito is waiting on a rooftop near your apartment. Ironbough's crest on his jacket. Covenant's key pinned under it.`,
-        `"My father signed with Seraphine last night," he says. "Ironbough is Covenant now. I'm supposed to bring you in."`,
-        { if: (s) => s.flags.rinDead, t: `"She killed Rin," you say. "Her gate did." He flinches like you hit him.` },
-        { if: (s) => s.flags.rinSaved, t: `"Rin's alive because of you," he says. "So I'm not doing that."` },
-      ],
-      next: (s) => (s.aff.kaito >= 4 ? 'c4kally' : s.aff.kaito <= 0 ? 'c4kfight' : 'c4kleave'),
-    },
-    c4kally: {
-      ch: '4', title: 'Brothers in Arms', art: 'char:kaito',
-      eff: { set: ['kaitoAlly'], aff: { kaito: 1 } },
-      text: [
-        `He tears the key off his jacket and flicks it off the roof. It's a long way down.`,
-        `"When the Warden's gate opens," he says, "you're not going in alone. Don't argue. I already decided."`,
-      ],
-      end: '4',
-    },
-    c4kfight: {
-      ch: '4', title: 'Heir of Ironbough', art: 'char:kaito',
-      text: [`"I don't like you enough to say no to my father." Gold light crawls up his arms. "Sorry, {name}."`],
-      fight: { enemy: 'kaito_duel', win: 'c4kwin', lose: 'c4klose' },
-    },
-    c4kwin: {
-      ch: '4', title: 'Mercy', art: 'char:kaito',
-      eff: { aff: { kaito: 2 }, xp: 120 },
-      text: [
-        `He lies on the gravel, gasping. You could hand him to the Association. You could do worse.`,
-        `You offer him a hand instead. He stares at it for a long time. "...Why?" "Because the Warden is the enemy. Not you." He takes it.`,
-      ],
-      end: '4',
-    },
-    c4klose: {
-      ch: '4', title: 'Let Go', art: 'char:kaito',
-      eff: { dread: 1 },
-      text: [
-        `You end up face-down on the gravel with his boot between your shoulders. Then, inexplicably, the weight lifts.`,
-        `"I'll tell them you got away," he says. "Don't make me a liar twice." He's gone before you can stand.`,
-      ],
-      end: '4',
-    },
-    c4kleave: {
-      ch: '4', title: 'Undecided', art: 'char:kaito',
-      text: [
-        `He looks at you for a long time. "I don't know what I'm going to do," he says honestly. "Ask me again when the sky opens."`,
-        `He leaves the key on the ledge. You don't know if that means anything.`,
-      ],
-      end: '4',
-    },
-
-    /* ---------------- CHAPTER 5 ---------------- */
-    c5a: {
-      ch: '5', title: 'Skyfall', art: 'gate:S:99991',
-      text: [
-        `It happens at 4:12 p.m. on a Tuesday. The sky over downtown tears open like wet paper, and a gate the size of a stadium hangs above the financial district, dripping ash.`,
-        `Every phone in the city screams. Covenant Tower is already evacuated. Of course it is.`,
-        { if: (s) => s.aff.ines >= 4, t: `Ines is beside you with a med bag and a terrible expression. "Don't tell me to stay behind. He's my brother."` },
-        { if: (s) => s.flags.kaitoAlly || s.aff.kaito >= 5, t: `Kaito lands on the roof next to you in a spray of gold light. "Told you. Not alone."` },
-        { if: (s) => s.aff.oye >= 3, t: `Your phone buzzes. Oye: a photo of a hand-drawn map. "Teo drew this three years ago, before he went in. Its weak side is the lantern hand. You owe me one."` },
-        { if: (s) => s.aff.ines < 4 && !s.flags.kaitoAlly && s.aff.kaito < 5 && s.aff.oye < 3, t: `Nobody calls. Nobody comes. It's just you, the Lantern, and the shadows you've bound.` },
-        `Down below, people are still running out of the towers.`,
-      ],
-      choices: [
-        { t: 'Go in now, before it gets stronger', to: 'c5b', eff: { set: ['wentNow'] } },
-        { t: 'Get the civilians out first', check: { stat: 'WIL', dc: 17 }, to: 'c5civ', fail: 'c5civfail' },
-      ],
-    },
-    c5civ: {
-      ch: '5', title: 'Shepherd', art: 'vista:skyfall',
-      eff: { set: ['savedCivilians'], xp: 100 },
-      text: [`You hold the line at the bridge for forty minutes while the crowds get across. Ash things tear at your back. You don't move. When the last bus clears the river, you turn toward the gate. It's stronger now. So are you.`],
-      next: 'c5b',
-    },
-    c5civfail: {
-      ch: '5', title: 'Not Enough Hands', art: 'vista:skyfall',
-      eff: { dread: 1 },
-      text: [`You try. There are too many of them and only one of you. You get most of them out. Not all. You carry that through the gate with you.`],
-      next: 'c5b',
-    },
-    c5b: {
-      ch: '5', title: 'The Warden of Ash', art: 'gate:S:99991',
-      text: [
-        `Inside the gate is Teo and Ines's old apartment building, stretched up into the clouds, every window full of ash.`,
-        `At the top, in the room where it all started, something waits with a lantern of its own. Its face is made of smoke. Its scar is mirrored.`,
-        `[SYSTEM] Warden detected. Former bearer: 11 of 12.`,
-      ],
-      fight: { enemy: 'warden', win: 'c5win', lose: 'c5lose', allies: (s) => [s.aff.ines >= 4 && 'ines', (s.flags.kaitoAlly || s.aff.kaito >= 5) && 'kaito', s.aff.oye >= 3 && 'oye'].filter(Boolean) },
-    },
-    c5win: {
-      ch: '5', title: 'The Warden\'s Face', art: 'char:teo',
-      text: [
-        `The Warden kneels. Its smoke thins, and underneath is a tired young man with a mirrored scar, holding a lantern that has gone completely dark.`,
-        `"I stopped," Teo's voice says. "One missed day. Then a week. Then I couldn't remember why I started. It doesn't punish you all at once. It just... stops waiting."`,
-        `Your Lantern pulls toward him, hungry. The System offers you a choice.`,
-      ],
-      choices: [
-        { t: 'Bind the Warden as a shade', to: 'ep', eff: { set: ['boundWarden'], shade: { rank: 'S', seed: 99991, source: 'The Warden of Ash' }, aff: { ines: -5 } } },
-        { t: 'Shatter its core to free Teo', to: 'ep', eff: { set: ['freedTeo'], aff: { ines: 5 } } },
-        { t: 'Drag Teo out AND bind the husk', check: { stat: 'WIL', dc: 20 }, to: 'ep', fail: 'c5both', eff: { set: ['freedTeo', 'boundWarden'], shade: { rank: 'S', seed: 99991, source: 'The Warden of Ash' }, aff: { ines: 5 } } },
-      ],
-    },
-    c5both: {
-      ch: '5', title: 'Too Greedy', art: 'char:teo',
-      eff: { set: ['freedTeo'], dread: 1 },
-      text: [`You reach for both. The Lantern screams. You feel the husk tear loose and dissolve, and something of yours goes with it. But Teo's hand is in yours when you fall out of the sky.`],
-      next: 'ep',
-    },
-    c5lose: {
-      ch: '5', title: 'The Ashen Throne', art: 'gate:S:99991',
-      eff: { set: ['lostWarden'], dread: 2 },
-      text: [
-        `You fall. The ash closes over you, warm and soft as a blanket. The Warden leans down, and for a second its face is almost kind.`,
-        `"Rest," it says. "It's easier."`,
-        `Then the Lantern burns, blue and furious, and throws you out of the gate the way a parent pulls a child out of a road. You land in the street. The gate closes overhead, unbeaten, and waiting.`,
-      ],
-      next: 'ep',
-    },
-
-    /* ---------------- EPILOGUE ---------------- */
-    ep: {
-      ch: 'E', title: 'Eleven Lights', art: 'lantern',
-      text: [
-        { if: (s) => s.flags.freedTeo, t: `Three days later, in Clinic 9, Teo Valcourt opens his eyes and asks for coffee. Ines cries so hard she has to sit on the floor.` },
-        { if: (s) => s.flags.boundWarden && !s.flags.freedTeo, t: `A new shade stands behind you now, wrapped in ash, carrying a dark lantern. It obeys perfectly. Teo's machines in Clinic 9 flatline that same night, and Ines stops answering your calls.` },
-        { if: (s) => s.flags.lostWarden, t: `The gate over downtown stays open, a scab on the sky. The city learns to live under it. You learn to train harder.` },
-        { if: (s) => s.flags.kaitoAlly, t: `Kaito quits Ironbough on live television and founds a guild with exactly two members. You're the second.` },
-        { if: (s) => !s.flags.kaitoAlly && s.aff.kaito <= 0, t: `Ironbough's new heir gives a speech about the dangers of unregistered bearers. He doesn't say your name. Everyone knows who he means.` },
-        { if: (s) => s.aff.oye >= 3, t: `Oye sends you a gift: a framed departure board. NOW BOARDING: {name}.` },
-        { if: (s) => s.flags.signed, t: `Seraphine sends flowers. The card reads: Good work, employee. Your contract renews automatically.` },
-        { if: (s) => s.flags.spy, t: `You walk out of Covenant Tower for the last time with every file Seraphine ever hid. The Association raids the building at dawn.` },
-        { if: (s) => !s.flags.signed && !s.flags.spy, t: `Somewhere in a glass tower, Seraphine Holt crosses a name off a list, and writes it on another one.` },
-        `That night, the Lantern speaks for the first time in full sentences.`,
-        `[SYSTEM] Lantern network: 1 of 12 burning. Eleven bearers remain. Some fell. Some are still falling. One is already awake, and it is not on your side.`,
-        `END OF ACT I.`,
-      ],
-      eff: { set: ['actOneDone'], xp: 200 },
-      end: 'E',
-    },
-
-    /* ---------------- PENALTY INTERLUDE ---------------- */
-    hollow: {
-      ch: 'H', title: 'The Hollow Hour', art: 'hollow',
-      text: [
-        `You fall asleep and wake up in your room. Except the room is grey, the clock reads 3:00 forever, and there is no sound at all.`,
-        `[WARNING] Accumulated neglect has opened the Hollow Hour.`,
-        `Someone is sitting on the end of your bed. Your clothes. Your posture. Your face, slack and patient.`,
-        `"You keep skipping days," it says with your voice. "I'm what's left over. Let me have the rest."`,
-      ],
-      fight: { enemy: 'hollow', win: 'hollowwin', lose: 'hollowlose' },
-    },
-    hollowwin: {
-      ch: 'H', title: 'Morning', art: 'vista:dawn',
-      eff: { dreadSet: 1, set: ['survivedHollow'], xp: 60 },
-      text: [`It breaks apart like wet newspaper. You wake up for real, sheets soaked, sun coming in. The Lantern is warm in a way it hasn't been for days.`, `[SYSTEM] Dread reduced. Don't let it come back.`],
-      back: true,
-    },
-    hollowlose: {
-      ch: 'H', title: 'It Kept Some', art: 'hollow',
-      eff: { dreadSet: 2, goldPct: -0.2, affRandom: -1 },
-      text: [`It wins. You wake up anyway, but slower, heavier, missing something you can't name. Your wallet is lighter. Someone you care about texted you three times last night, and you don't remember any of it.`, `[SYSTEM] Penalty applied. Dread remains.`],
-      back: true,
-    },
   };
 
-  window.STORY = { CAST, ENEMIES, CHAPTERS, SCENES: S };
+  window.STORY = { CAST, ENEMIES, CHAPTERS, ITEMS, SCENES: S };
 })();

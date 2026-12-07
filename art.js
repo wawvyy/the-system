@@ -467,6 +467,45 @@
     </svg>`;
   }
 
+
+  /* ---------------- Item icons ---------------- */
+  const ICONS = {
+    sword: '<path d="M24 4 L28 8 L27 30 L21 30 L20 8 Z" /><path d="M14 30 H34 V34 H14 Z" /><path d="M22 34 H26 V41 H22 Z" /><circle cx="24" cy="43" r="2.6" />',
+    dagger: '<path d="M24 8 L28 14 L27 30 L21 30 L20 14 Z" /><path d="M16 30 H32 V33 H16 Z" /><path d="M22 33 H26 V41 H22 Z" />',
+    spear: '<path d="M24 3 L29 12 L25.5 16 L25.5 44 H22.5 L22.5 16 L19 12 Z" />',
+    axe: '<path d="M22 6 H26 V44 H22 Z" /><path d="M26 8 Q40 10 38 24 Q32 18 26 20 Z" />',
+    fist: '<rect x="13" y="16" width="22" height="14" rx="4" /><path d="M16 16 V12 M21 16 V11 M26 16 V11 M31 16 V12" /><path d="M15 30 Q24 38 33 30" />',
+    staff: '<path d="M23 12 H25 V44 H23 Z" /><circle cx="24" cy="9" r="5.5" /><path d="M17 15 L24 20 L31 15" />',
+    coat: '<path d="M16 8 L24 13 L32 8 L39 14 L35 22 L33 20 V42 H15 V20 L13 22 L9 14 Z" /><path d="M24 13 V42" />',
+    plate: '<path d="M12 10 Q24 4 36 10 L34 32 Q24 44 14 32 Z" /><path d="M24 8 V40 M16 18 H32" />',
+    hood: '<path d="M24 5 Q38 8 37 30 L31 42 H17 L11 30 Q10 8 24 5 Z" /><path d="M17 26 Q24 14 31 26 Q24 34 17 26 Z" />',
+    vest: '<path d="M15 8 L21 8 L24 14 L27 8 L33 8 L36 42 H12 Z" /><path d="M20 22 H28 M20 30 H28" />',
+    ring: '<circle cx="24" cy="28" r="11" /><circle cx="24" cy="28" r="6.5" /><path d="M19 12 L24 6 L29 12 L24 17 Z" />',
+    amulet: '<path d="M10 6 Q24 26 38 6" fill="none" /><path d="M24 20 L32 30 L24 42 L16 30 Z" /><circle cx="24" cy="30" r="3" />',
+    charm: '<circle cx="24" cy="26" r="13" /><path d="M24 16 L27 23 L34 24 L28 29 L30 36 L24 32 L18 36 L20 29 L14 24 L21 23 Z" />',
+    flask: '<path d="M20 6 H28 V16 L36 34 Q38 42 30 42 H18 Q10 42 12 34 L20 16 Z" /><path d="M15 30 H33" />',
+    kit: '<rect x="9" y="14" width="30" height="24" rx="3" /><path d="M19 14 V9 H29 V14" /><path d="M24 20 V32 M18 26 H30" />',
+    shard: '<path d="M24 4 L34 18 L28 44 L18 40 L14 16 Z" /><path d="M24 4 L22 24 L28 44 M14 16 L22 24 L34 18" />',
+    crystal: '<path d="M24 4 L36 16 L24 44 L12 16 Z" /><path d="M12 16 H36 M24 4 L20 16 L24 44 L28 16 Z" />',
+    key: '<circle cx="16" cy="16" r="8" /><circle cx="16" cy="16" r="3" /><path d="M22 22 L40 40 M33 33 L37 29 M37 37 L41 33" />',
+    scroll: '<path d="M12 10 H34 Q38 10 38 14 V38 H16 Q12 38 12 34 Z" /><path d="M18 18 H32 M18 24 H32 M18 30 H28" />',
+    leaf: '<path d="M10 40 Q8 12 38 8 Q40 36 10 40 Z" /><path d="M10 40 L30 16" />',
+    lantern: '<path d="M18 12 H30 L32 16 H16 Z" /><path d="M17 16 L18 38 H30 L31 16" /><path d="M16 38 H32 L30 42 H18 Z" /><path d="M24 6 V12" /><ellipse cx="24" cy="27" rx="4" ry="6" />',
+    crate: '<path d="M8 16 L24 8 L40 16 V34 L24 42 L8 34 Z" /><path d="M8 16 L24 24 L40 16 M24 24 V42" />',
+  };
+  const RARITY = [
+    { n: 'Common', c: '#9fb4d4' }, { n: 'Rare', c: '#4fb8ff' }, { n: 'Epic', c: '#a77bff' }, { n: 'Legendary', c: '#ffa23d' }, { n: 'Mythic', c: '#ff3b5c' },
+  ];
+  function itemIcon(icon, r = 0, size = 48) {
+    const c = (RARITY[r] || RARITY[0]).c, id = uid('ic');
+    return `<svg class="item-icon" width="${size}" height="${size}" viewBox="0 0 48 48">
+      <defs><radialGradient id="${id}b" cy=".4"><stop offset="0" stop-color="${c}" stop-opacity=".28"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>
+      <filter id="${id}g" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="1.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+      <rect x="1" y="1" width="46" height="46" fill="url(#${id}b)"/>
+      <g fill="${c}" fill-opacity=".18" stroke="${c}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" filter="url(#${id}g)">${ICONS[icon] || ICONS.crate}</g>
+    </svg>`;
+  }
+
   /* ---------------- Stat glyphs ---------------- */
   const GLYPHS = {
     STR: '<path d="M4 20 L12 4 L20 20 Z M8 15 H16" />',
@@ -479,5 +518,5 @@
     return `<svg class="glyph" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${GLYPHS[stat] || GLYPHS.WIL}</svg>`;
   }
 
-  window.ART = { rng, hashStr, rankSigil, gatePortal, shadeSVG, shadeIdentity, vista, glyph, portrait, lantern, RANK_COLORS };
+  window.ART = { rng, hashStr, rankSigil, gatePortal, shadeSVG, shadeIdentity, vista, glyph, portrait, lantern, itemIcon, RARITY, RANK_COLORS };
 })();
