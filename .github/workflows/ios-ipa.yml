@@ -1,0 +1,39 @@
+# OPTIONAL: wraps the app in a native iOS shell (Capacitor) and builds an
+# UNSIGNED .ipa you can sideload with AltStore / SideStore. Run it manually:
+# Actions tab → "Build unsigned IPA" → Run workflow → download the artifact.
+# Note: free-Apple-ID sideloads expire every 7 days; the home-screen web app doesn't.
+name: Build unsigned IPA
+on: workflow_dispatch
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Create Capacitor project
+        run: |
+          mkdir -p www
+          cp -R index.html app.css app.js art.js manifest.webmanifest fonts icons www/
+          npm init -y >/dev/null
+          npm i @capacitor/core @capacitor/cli @capacitor/ios
+          npx cap init "The System" com.thesystem.app --web-dir www
+          npx cap add ios
+          npx cap sync ios
+      - name: Use app icon
+        run: |
+          ICON_DIR=$(find ios -path '*AppIcon.appiconset' -type d | head -1)
+          if [ -n "$ICON_DIR" ]; then
+            for f in "$ICON_DIR"/*.png; do sips -z 1024 1024 icons/icon-512.png --out "$f" >/dev/null; done
+          fi
+      - name: Build (no signing)
+        run: |
+          cd ios/App
+          if [ -d App.xcworkspace ]; then TARGET="-workspace App.xcworkspace"; else TARGET="-project App.xcodeproj"; fi
+          xcodebuild $TARGET -scheme App -configuration Release -sdk iphoneos \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry "$GITHUB_WORKSPACE/TheSystem.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: TheSystem-unsigned-ipa, path: TheSystem.ipa }

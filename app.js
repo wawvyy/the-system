@@ -1,0 +1,1091 @@
+/* ============================================================
+   THE SYSTEM — offline life RPG
+   All data lives on-device (localStorage). No network calls.
+   ============================================================ */
+(function () {
+  'use strict';
+  const A = window.ART;
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+  /* ---------------- constants ---------------- */
+  const KEY = 'the-system.v1';
+  const STATS = ['STR', 'AGI', 'VIT', 'INT', 'WIL'];
+  const STAT_NAMES = { STR: 'Strength', AGI: 'Agility', VIT: 'Vitality', INT: 'Intellect', WIL: 'Willpower' };
+  const STAT_C = { STR: '#ff6b4a', AGI: '#42f5c8', VIT: '#ff5c8a', INT: '#5ab8ff', WIL: '#b48cff' };
+  const DIFF = { 1: { n: 'Easy', xp: 15, gold: 5 }, 2: { n: 'Normal', xp: 25, gold: 8 }, 3: { n: 'Hard', xp: 40, gold: 14 } };
+  const RANKS = ['E', 'D', 'C', 'B', 'A', 'S'];
+  const RANK_LV = { E: 1, D: 10, C: 20, B: 35, A: 50, S: 70 };
+  const GATE = {
+    E: { xp: 30, gold: 15, ess: 1, hint: 'A quick task — minutes' },
+    D: { xp: 60, gold: 30, ess: 1, hint: 'About half an hour' },
+    C: { xp: 100, gold: 50, ess: 2, hint: 'An hour or two of focus' },
+    B: { xp: 160, gold: 80, ess: 2, hint: 'Takes most of a day' },
+    A: { xp: 250, gold: 130, ess: 3, hint: 'Several days of work' },
+    S: { xp: 400, gold: 220, ess: 3, hint: 'A major life milestone' },
+  };
+  const ESS_NEED = 3;
+  const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+  const PATHS = {
+    body: { n: 'Body', d: 'Strength & movement', stat: 'STR', q: [['Workout session', 'STR', 3], ['50 push-ups', 'STR', 2], ['Walk 8,000 steps', 'AGI', 2], ['Stretch 10 min', 'AGI', 1]] },
+    mind: { n: 'Mind', d: 'Learning & study', stat: 'INT', q: [['Read 20 pages', 'INT', 2], ['Study 45 min', 'INT', 3], ['Learn 10 new words', 'INT', 1], ['Watch a lecture', 'INT', 2]] },
+    discipline: { n: 'Discipline', d: 'Habits & self-control', stat: 'WIL', q: [['No phone first hour', 'WIL', 2], ['Make the bed', 'WIL', 1], ['Journal 5 min', 'WIL', 1], ['No junk food', 'WIL', 2]] },
+    craft: { n: 'Craft', d: 'Build & create', stat: 'INT', q: [['Code for 1 hour', 'INT', 3], ['Practice instrument 20 min', 'AGI', 2], ['Create something 30 min', 'INT', 2]] },
+    wellness: { n: 'Wellness', d: 'Recovery & health', stat: 'VIT', q: [['Drink 2L of water', 'VIT', 1], ['Sleep before midnight', 'VIT', 2], ['Meditate 10 min', 'WIL', 1], ['Cook a real meal', 'VIT', 2]] },
+    social: { n: 'Social', d: 'Connection & presence', stat: 'VIT', q: [['Message a friend', 'VIT', 1], ['Call family', 'VIT', 2], ['Tidy shared space', 'WIL', 1]] },
+  };
+  const STARTER_REWARDS = [['Watch an episode', 40], ['1 hour of gaming', 60], ['Favorite snack', 50], ['Takeout night', 200], ['Buy a new game', 1200]];
+
+  const TITLES = [
+    { id: 'Awakened', d: 'Accept the System', t: () => true },
+    { id: 'First Step', d: 'Complete your first quest', t: () => S.stats.questsDone >= 1 },
+    { id: 'Gate Crasher', d: 'Clear your first gate', t: () => S.stats.gatesCleared >= 1 },
+    { id: 'Shade Caller', d: 'Bind your first shade', t: () => S.shades.length >= 1 },
+    { id: 'Unbroken', d: '7-day perfect streak', t: () => perfectStreak() >= 7 },
+    { id: 'Ascendant', d: 'Reach D-Rank', t: () => rankIdx() >= 1 },
+    { id: 'Centurion', d: 'Complete 100 quests', t: () => S.stats.questsDone >= 100 },
+    { id: 'Gatebreaker', d: 'Clear 10 gates', t: () => S.stats.gatesCleared >= 10 },
+    { id: 'Iron Will', d: '30-day perfect streak', t: () => perfectStreak() >= 30 },
+    { id: 'Legion', d: 'Bind 12 shades', t: () => S.shades.length >= 12 },
+    { id: 'Collector', d: 'Claim 10 rewards', t: () => S.stats.purchases >= 10 },
+    { id: 'Vanguard', d: 'Reach B-Rank', t: () => rankIdx() >= 3 },
+    { id: "Calamity's End", d: 'Clear an S-rank gate', t: () => S.stats.sCleared >= 1 },
+    { id: 'Paragon', d: 'Reach S-Rank', t: () => rankIdx() >= 5 },
+  ];
+
+  /* ---------------- dates ---------------- */
+  const dk = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const pd = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+  const addDays = (k, n) => { const d = pd(k); d.setDate(d.getDate() + n); return dk(d); };
+  const dow = (k) => pd(k).getDay();
+  const today = () => dk();
+  const daysBetween = (a, b) => Math.round((pd(b) - pd(a)) / 86400000);
+  const fmtDate = (k) => { const d = pd(k); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+
+  /* ---------------- state ---------------- */
+  function fresh() {
+    const z = () => Object.fromEntries(STATS.map((s) => [s, 0]));
+    return {
+      v: 1, created: today(), lastDay: today(), awakened: false,
+      player: { name: '', title: 'Awakened', totalXp: 0, peak: 1, gold: 0, pts: 0, alloc: z(), prog: z(), titles: ['Awakened'] },
+      quests: [], gates: [], shades: [], pending: [], rewards: [], log: [],
+      essence: 0, clears: {},
+      stats: { questsDone: 0, gatesCleared: 0, sCleared: 0, purchases: 0 },
+      settings: { sound: true, haptics: true },
+    };
+  }
+  let S;
+  try { S = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch (e) { S = fresh(); }
+  S = Object.assign(fresh(), S);
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage full — export a backup', 'red'); } };
+  function log(text) { S.log.unshift({ t: Date.now(), text }); S.log.length = Math.min(S.log.length, 60); }
+
+  /* ---------------- progression math ---------------- */
+  const need = (L) => Math.round(60 + 25 * L + 1.5 * L * L);
+  function levelInfo(total = S.player.totalXp) {
+    let L = 1, acc = 0;
+    while (total >= acc + need(L)) { acc += need(L); L++; }
+    return { L, into: total - acc, need: need(L) };
+  }
+  const rankOf = (L) => { let r = 'E'; for (const k of RANKS) if (L >= RANK_LV[k]) r = k; return r; };
+  const rankIdx = () => RANKS.indexOf(rankOf(levelInfo().L));
+  const statVal = (s) => 10 + Math.floor(S.player.prog[s] / 4) + S.player.alloc[s];
+
+  const isSched = (q, k) => q.days.includes(dow(k)) && q.created <= k;
+  const todayQuests = () => S.quests.filter((q) => isSched(q, today()));
+  function streakOf(q) {
+    let s = 0, k = today();
+    if (!q.done[k]) k = addDays(k, -1);
+    for (let i = 0; i < 1500 && k >= q.created; i++, k = addDays(k, -1)) {
+      if (!isSched(q, k)) continue;
+      if (q.done[k]) s++; else break;
+    }
+    return s;
+  }
+  function perfectStreak() {
+    let s = 0, k = today();
+    if (!S.clears[k]) k = addDays(k, -1);
+    for (let i = 0; i < 1500 && k >= S.created; i++, k = addDays(k, -1)) {
+      if (!S.quests.some((q) => isSched(q, k))) continue;
+      if (S.clears[k]) s++; else break;
+    }
+    return s;
+  }
+
+  /* ---------------- audio ---------------- */
+  let AC = null, master = null;
+  function ac() {
+    if (!S.settings.sound) return null;
+    if (!AC) {
+      try {
+        AC = new (window.AudioContext || window.webkitAudioContext)();
+        master = AC.createGain(); master.gain.value = 0.5;
+        const comp = AC.createDynamicsCompressor();
+        master.connect(comp); comp.connect(AC.destination);
+      } catch (e) { return null; }
+    }
+    if (AC.state === 'suspended') AC.resume();
+    return AC;
+  }
+  function tone(f, t0, dur, type = 'sine', g = 0.2, f2 = null) {
+    const c = ac(); if (!c) return;
+    const o = c.createOscillator(), v = c.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, c.currentTime + t0);
+    if (f2) o.frequency.exponentialRampToValueAtTime(f2, c.currentTime + t0 + dur);
+    v.gain.setValueAtTime(0.0001, c.currentTime + t0);
+    v.gain.exponentialRampToValueAtTime(g, c.currentTime + t0 + 0.01);
+    v.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + t0 + dur);
+    o.connect(v); v.connect(master); o.start(c.currentTime + t0); o.stop(c.currentTime + t0 + dur + 0.05);
+  }
+  function noise(t0, dur, g = 0.2, freq = 800, q = 1, type = 'lowpass') {
+    const c = ac(); if (!c) return;
+    const len = Math.floor(c.sampleRate * dur);
+    const buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = c.createBufferSource(); src.buffer = buf;
+    const fl = c.createBiquadFilter(); fl.type = type; fl.frequency.value = freq; fl.Q.value = q;
+    const v = c.createGain(); v.gain.value = g;
+    src.connect(fl); fl.connect(v); v.connect(master); src.start(c.currentTime + t0);
+  }
+  const sfx = {
+    tap: () => tone(1800, 0, 0.04, 'square', 0.03),
+    open: () => { noise(0, 0.25, 0.08, 2400, 0.7, 'bandpass'); tone(880, 0, 0.12, 'sine', 0.05, 1320); },
+    check: () => { [784, 1047, 1568].forEach((f, i) => tone(f, i * 0.06, 0.22, 'triangle', 0.14)); tone(3136, 0.18, 0.25, 'sine', 0.04); },
+    uncheck: () => tone(520, 0, 0.18, 'sine', 0.1, 300),
+    stat: () => { tone(1319, 0, 0.12, 'sine', 0.08); tone(1760, 0.08, 0.2, 'sine', 0.08); },
+    level: () => {
+      noise(0, 1.2, 0.18, 300, 0.8); tone(110, 0, 1.2, 'sawtooth', 0.08, 440);
+      [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.35 + i * 0.09, 1.1, 'triangle', 0.12));
+      tone(2093, 0.75, 1.3, 'sine', 0.06);
+    },
+    clear: () => { noise(0, 0.9, 0.35, 180, 1); tone(65, 0, 0.8, 'sine', 0.35, 40); [392, 523, 659].forEach((f, i) => tone(f, 0.2 + i * 0.07, 0.7, 'triangle', 0.1)); },
+    bindFinish: () => { noise(0, 1.4, 0.3, 600, 0.6, 'bandpass'); tone(55, 0, 1.5, 'sawtooth', 0.12, 110); [220, 277, 330, 440].forEach((f, i) => tone(f, 0.1 + i * 0.05, 1.4, 'sine', 0.1)); },
+    warn: () => { tone(220, 0, 0.22, 'square', 0.1); tone(220, 0.3, 0.22, 'square', 0.1); tone(165, 0.6, 0.5, 'square', 0.1); },
+    coin: () => { tone(1568, 0, 0.08, 'square', 0.06); tone(2093, 0.07, 0.25, 'square', 0.06); },
+    title: () => [659, 784, 988, 1319].forEach((f, i) => tone(f, i * 0.1, 0.5, 'triangle', 0.1)),
+  };
+  let holdOsc = null;
+  function holdStart() {
+    const c = ac(); if (!c) return;
+    const o = c.createOscillator(), v = c.createGain(), o2 = c.createOscillator();
+    o.type = 'sawtooth'; o2.type = 'sine';
+    o.frequency.setValueAtTime(60, c.currentTime); o.frequency.exponentialRampToValueAtTime(240, c.currentTime + 1.5);
+    o2.frequency.setValueAtTime(120, c.currentTime); o2.frequency.exponentialRampToValueAtTime(960, c.currentTime + 1.5);
+    const fl = c.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = 900;
+    v.gain.setValueAtTime(0.0001, c.currentTime); v.gain.exponentialRampToValueAtTime(0.12, c.currentTime + 0.2);
+    o.connect(fl); o2.connect(fl); fl.connect(v); v.connect(master); o.start(); o2.start();
+    holdOsc = { o, o2, v };
+  }
+  function holdStop() {
+    if (!holdOsc || !AC) return;
+    const { o, o2, v } = holdOsc; holdOsc = null;
+    v.gain.cancelScheduledValues(AC.currentTime); v.gain.setTargetAtTime(0.0001, AC.currentTime, 0.05);
+    o.stop(AC.currentTime + 0.3); o2.stop(AC.currentTime + 0.3);
+  }
+
+  /* ---------------- haptics ---------------- */
+  // iOS 18+ Safari fires a haptic tick when a <input switch> label is clicked.
+  const haptEl = $('#hapt');
+  function haptic(n = 1) {
+    if (!S.settings.haptics) return;
+    if (navigator.vibrate) { navigator.vibrate(n > 1 ? [12, 40, 12, 40, 20] : 12); return; }
+    for (let i = 0; i < n; i++) setTimeout(() => haptEl.click(), i * 90);
+  }
+
+  /* ---------------- background mana field ---------------- */
+  const mana = $('#mana'), mctx = mana.getContext('2d');
+  let MW = 0, MH = 0, DPR = Math.min(2, window.devicePixelRatio || 1), manaHue = 195, manaHueTarget = 195;
+  const sprite = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const x = c.getContext('2d'), g = x.createRadialGradient(16, 16, 0, 16, 16, 16);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.2, 'rgba(255,255,255,.8)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 32, 32); return c;
+  })();
+  let motes = [];
+  function sizeCanvases() {
+    MW = innerWidth; MH = innerHeight;
+    for (const c of [mana, fxC]) { c.width = MW * DPR; c.height = MH * DPR; c.style.width = MW + 'px'; c.style.height = MH + 'px'; }
+    mctx.setTransform(DPR, 0, 0, DPR, 0, 0); fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    motes = Array.from({ length: Math.round(MW * MH / 9000) }, () => mote(true));
+  }
+  function mote(init) {
+    return { x: Math.random() * MW, y: init ? Math.random() * MH : MH + 10, r: 0.6 + Math.random() * 2.2, vy: 0.15 + Math.random() * 0.45, ph: Math.random() * 6.28, a: 0.15 + Math.random() * 0.5 };
+  }
+  let manaOn = true;
+  function manaLoop(t) {
+    if (manaOn) {
+      manaHue += (manaHueTarget - manaHue) * 0.03;
+      mctx.clearRect(0, 0, MW, MH);
+      mctx.globalCompositeOperation = 'lighter';
+      mctx.filter = 'none';
+      for (const m of motes) {
+        m.y -= m.vy; m.x += Math.sin(t / 1600 + m.ph) * 0.25;
+        if (m.y < -10) Object.assign(m, mote(false));
+        const a = m.a * (0.6 + 0.4 * Math.sin(t / 700 + m.ph));
+        mctx.globalAlpha = a;
+        const s = m.r * 6;
+        mctx.drawImage(tinted(Math.round(manaHue / 5) * 5), m.x - s / 2, m.y - s / 2, s, s);
+      }
+      mctx.globalAlpha = 1; mctx.globalCompositeOperation = 'source-over';
+    }
+    requestAnimationFrame(manaLoop);
+  }
+  const tintCache = {};
+  function tinted(h) {
+    if (tintCache[h]) return tintCache[h];
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const x = c.getContext('2d'); x.drawImage(sprite, 0, 0);
+    x.globalCompositeOperation = 'source-in'; x.fillStyle = `hsl(${h},100%,70%)`; x.fillRect(0, 0, 32, 32);
+    return (tintCache[h] = c);
+  }
+  document.addEventListener('visibilitychange', () => { manaOn = !document.hidden; if (!document.hidden) { rollover(); renderAll(); } });
+
+  /* ---------------- FX particles ---------------- */
+  const fxC = $('#fx'), fctx = fxC.getContext('2d');
+  let parts = [], fxRunning = false;
+  function burst(x, y, color = '#4fd8ff', count = 28, power = 1) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2, sp = (1.5 + Math.random() * 5) * power;
+      parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1.5, life: 1, decay: 0.012 + Math.random() * 0.02, len: 3 + Math.random() * 8, color, w: 1 + Math.random() * 2 });
+    }
+    if (!fxRunning) { fxRunning = true; requestAnimationFrame(fxLoop); }
+  }
+  function fxLoop() {
+    fctx.clearRect(0, 0, MW, MH);
+    fctx.globalCompositeOperation = 'lighter';
+    parts = parts.filter((p) => p.life > 0);
+    for (const p of parts) {
+      p.x += p.vx; p.y += p.vy; p.vx *= 0.95; p.vy = p.vy * 0.95 + 0.06; p.life -= p.decay;
+      fctx.strokeStyle = p.color; fctx.globalAlpha = Math.max(0, p.life); fctx.lineWidth = p.w;
+      fctx.shadowBlur = 8; fctx.shadowColor = p.color;
+      fctx.beginPath(); fctx.moveTo(p.x, p.y); fctx.lineTo(p.x - p.vx * p.len * 0.4, p.y - p.vy * p.len * 0.4); fctx.stroke();
+    }
+    fctx.globalAlpha = 1; fctx.shadowBlur = 0;
+    if (parts.length) requestAnimationFrame(fxLoop); else { fxRunning = false; fctx.clearRect(0, 0, MW, MH); }
+  }
+  function floatText(x, y, text, color) {
+    const el = document.createElement('div'); el.className = 'float-txt'; el.textContent = text;
+    el.style.left = x + 'px'; el.style.top = y + 'px'; if (color) el.style.color = color;
+    document.body.appendChild(el); setTimeout(() => el.remove(), 1300);
+  }
+  function flash(cls = '') { const f = document.createElement('div'); f.className = 'flash ' + cls; document.body.appendChild(f); setTimeout(() => f.remove(), 800); }
+  function shake(el = $('#app')) { el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
+  const centerOf = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+
+  /* ---------------- toast ---------------- */
+  let toastT;
+  function toast(msg, cls = '') {
+    const t = $('#toast');
+    t.innerHTML = `<div class="sys ${cls}"><div style="display:flex;gap:10px;align-items:center"><span class="sys-head" style="margin:0"><span class="ic">!</span></span><span>${msg}</span></div></div>`;
+    t.onclick = null; t.style.pointerEvents = 'none'; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600);
+  }
+
+  /* ---------------- ceremony queue ---------------- */
+  const Q = []; let qBusy = false;
+  function enqueue(fn) { Q.push(fn); if (!qBusy) nextCeremony(); }
+  function nextCeremony() {
+    const fn = Q.shift();
+    if (!fn) { qBusy = false; afterCeremonies(); return; }
+    qBusy = true;
+    fn(() => { closeOverlay(); setTimeout(nextCeremony, 320); });
+  }
+  function afterCeremonies() { updateDots(); }
+  const ov = $('#overlay');
+  function openOverlay(html, cls = '') {
+    ov.innerHTML = `<div class="sys sys-in ${cls}">${html}</div>`;
+    ov.classList.add('on');
+    sfx.open();
+    return ov;
+  }
+  function closeOverlay() { ov.classList.remove('on'); $$('.burst').forEach((b) => b.remove()); }
+  function addBurst(color) {
+    const b = document.createElement('div'); b.className = 'burst';
+    b.innerHTML = `<div class="ray" style="${color ? `background:repeating-conic-gradient(from 0deg, ${color}33 0 4deg, transparent 4deg 14deg)` : ''}"></div><div class="shock" style="${color ? `border-color:${color};box-shadow:0 0 30px ${color}` : ''}"></div><div class="shock b" style="${color ? `border-color:${color}` : ''}"></div>`;
+    document.body.appendChild(b);
+  }
+  const rows = (list) => `<div class="ov-rows">${list.map(([k, v], i) => `<div style="animation-delay:${0.35 + i * 0.12}s"><span>${k}</span><b>${v}</b></div>`).join('')}</div>`;
+  const head = (t, r = '', ic = '!') => `<div class="sys-head"><span class="ic">${ic}</span><span class="glitch go">${t}</span>${r ? `<span class="r">${r}</span>` : ''}</div>`;
+
+  function levelCeremony(from, to) {
+    enqueue((done) => {
+      addBurst(); flash('cyan'); sfx.level(); haptic(3);
+      setTimeout(() => burst(MW / 2, MH / 2, '#4fd8ff', 80, 1.8), 100);
+      openOverlay(`${head('NOTIFICATION')}
+        <div class="ov-body"><div class="ov-big glitch go">LEVEL UP!</div>
+        <div class="mono" style="font-size:18px;color:var(--dim)">Lv. ${from} <span style="color:var(--cyan)">▸▸</span> <span style="color:#fff">Lv. ${to}</span></div>
+        ${rows([['Stat points', `+${(to - from) * 3}`], ['Current rank', `${rankOf(to)}-Rank`], ['Next level', `${need(to)} XP`]])}
+        <div class="mono dim" style="font-size:12px;margin:-6px 0 14px">Assign points on the Status screen.</div>
+        <button class="btn block" data-ov="ok">Confirm</button></div>`);
+      ov.querySelector('[data-ov=ok]').onclick = done;
+    });
+  }
+  function rankCeremony(r) {
+    enqueue((done) => {
+      flash(); shake(); sfx.clear(); haptic(3);
+      const c = A.RANK_COLORS[r];
+      addBurst(c);
+      openOverlay(`${head('REASSESSMENT')}
+        <div class="ov-body"><div class="ov-sigil">${A.rankSigil(r, 150)}</div>
+        <div class="ov-big" style="font-size:28px;text-shadow:0 0 20px ${c}">${r}-RANK</div>
+        <div class="ov-sub">Your mana signature has changed.<br>The System has reclassified you as a <b style="color:${c}">${r}-Rank Player</b>.</div>
+        <button class="btn block" data-ov="ok">Confirm</button></div>`);
+      ov.querySelector('[data-ov=ok]').onclick = done;
+    });
+  }
+  function titleCeremony(t) {
+    // non-blocking: a gold banner you can tap to equip, so quest-checking flow is never interrupted
+    const show = () => {
+      if (qBusy) { setTimeout(show, 900); return; }
+      sfx.title(); haptic(2);
+      const el = $('#toast');
+      el.innerHTML = `<div class="sys gold sys-in" style="margin:0;padding:10px 14px"><div class="sys-head" style="margin:0 0 4px"><span class="ic">★</span><span>TITLE ACQUIRED</span></div>
+        <div style="display:flex;align-items:center;gap:10px"><b style="color:var(--gold);font-size:17px;text-shadow:0 0 10px rgba(255,204,77,.6)">「${esc(t.id)}」</b><span class="mono dim" style="font-size:11px;margin-left:auto">TAP TO EQUIP</span></div></div>`;
+      el.classList.add('on'); el.style.pointerEvents = 'auto';
+      el.onclick = () => { S.player.title = t.id; save(); renderAll(); el.classList.remove('on'); el.onclick = null; haptic(); sfx.tap(); };
+      clearTimeout(toastT); toastT = setTimeout(() => { el.classList.remove('on'); el.onclick = null; }, 4200);
+    };
+    setTimeout(show, 900);
+  }
+  function checkTitles() {
+    for (const t of TITLES) {
+      if (!S.player.titles.includes(t.id) && t.t()) {
+        S.player.titles.push(t.id); log(`Title acquired: <b>${esc(t.id)}</b>`); titleCeremony(t);
+      }
+    }
+  }
+
+  /* ---------------- gain / lose ---------------- */
+  function gain(xp, gold, stat, at) {
+    const p = S.player;
+    const before = levelInfo().L, bRank = rankOf(before), bStat = stat ? statVal(stat) : 0;
+    p.totalXp += xp; p.gold += gold; if (stat) p.prog[stat]++;
+    const after = levelInfo().L;
+    if (at) {
+      const [x, y] = at;
+      floatText(x, y - 10, `+${xp} XP`);
+      if (gold) setTimeout(() => floatText(x + 50, y - 4, `+${gold}G`, '#ffcc4d'), 120);
+    }
+    if (stat && statVal(stat) > bStat) {
+      setTimeout(() => { if (at) floatText(at[0] - 50, at[1] - 4, `${stat} +1`, STAT_C[stat]); sfx.stat(); }, 380);
+      log(`${STAT_NAMES[stat]} increased to <b>${statVal(stat)}</b>`);
+    }
+    if (after > p.peak) {
+      const from = p.peak;
+      p.pts += (after - p.peak) * 3; p.peak = after;
+      log(`Level up! <b>Lv.${after}</b>`);
+      levelCeremony(from, after);
+      const aRank = rankOf(after);
+      if (aRank !== bRank && RANKS.indexOf(aRank) > RANKS.indexOf(bRank)) { log(`Reassessed as <b>${aRank}-Rank</b>`); rankCeremony(aRank); }
+    }
+  }
+  function lose(xp, gold, stat) {
+    const p = S.player;
+    p.totalXp = Math.max(0, p.totalXp - xp); p.gold = Math.max(0, p.gold - gold);
+    if (stat) p.prog[stat] = Math.max(0, p.prog[stat] - 1);
+  }
+
+  /* ---------------- quests ---------------- */
+  function toggleQuest(id, el) {
+    const q = S.quests.find((x) => x.id === id); if (!q) return;
+    const k = today();
+    if (!isSched(q, k)) { toast('Not scheduled today'); return; }
+    if (q.done[k]) {
+      const a = q.award[k] || { xp: 0, gold: 0 };
+      delete q.done[k]; delete q.award[k];
+      lose(a.xp, a.gold, q.stat); S.stats.questsDone = Math.max(0, S.stats.questsDone - 1);
+      sfx.uncheck(); haptic();
+      el && el.classList.remove('done');
+    } else {
+      const st = streakOf(q) + 1;
+      const mult = 1 + Math.min(st - 1, 20) * 0.025;
+      const xp = Math.round(DIFF[q.diff].xp * mult), gold = DIFF[q.diff].gold;
+      q.done[k] = 1; q.award[k] = { xp, gold };
+      S.stats.questsDone++;
+      if (el) {
+        el.classList.add('done', 'sweeping'); setTimeout(() => el.classList.remove('sweeping'), 650);
+        const box = el.querySelector('.box'); const c = centerOf(box);
+        burst(c[0], c[1], STAT_C[q.stat], 26);
+        gain(xp, gold, q.stat, c);
+      } else gain(xp, gold, q.stat);
+      sfx.check(); haptic();
+      log(`Quest complete: <b>${esc(q.name)}</b>`);
+      checkDailyClear();
+    }
+    save(); checkTitles();
+    updateQuestHeader(); renderStatus(); renderShop(); updateDots();
+    if (el) { const s = el.querySelector('.streak'); if (s) { const v = streakOf(q); s.textContent = v ? `🔥${v}` : ''; } }
+  }
+  function checkDailyClear() {
+    const k = today(), tq = todayQuests();
+    if (!tq.length || S.clears[k] || !tq.every((q) => q.done[k])) return;
+    S.clears[k] = 1;
+    const sum = tq.reduce((a, q) => a + (q.award[k]?.xp || 0), 0);
+    const bx = Math.round(sum * 0.2) + 10, bg = 25;
+    const ps = perfectStreak();
+    setTimeout(() => {
+      enqueue((done) => {
+        addBurst('#4fd8ff'); sfx.level(); haptic(2);
+        openOverlay(`${head('QUEST INFO', fmtDate(k))}
+          <div class="ov-body"><div class="ov-big" style="font-size:26px">DAILY QUESTS<br>COMPLETE</div>
+          <div class="ov-sub">Every assigned quest has been cleared.</div>
+          ${rows([['Quests cleared', `${tq.length}/${tq.length}`], ['Clear bonus', `+${bx} XP`], ['Gold', `+${bg}G`], ['Perfect streak', `${ps} day${ps === 1 ? '' : 's'}`]])}
+          <button class="btn block" data-ov="ok">Claim rewards</button></div>`);
+        ov.querySelector('[data-ov=ok]').onclick = () => {
+          const c = centerOf(ov.querySelector('[data-ov=ok]'));
+          burst(c[0], c[1], '#ffcc4d', 40); sfx.coin();
+          gain(bx, bg, null, c); log(`Daily clear bonus <b>+${bx} XP</b>`);
+          if (ps > 0 && ps % 7 === 0) {
+            S.pending.push({ seed: (Math.random() * 2 ** 31) | 0, rank: rankOf(levelInfo().L), source: `${ps}-day perfect streak` });
+            bindCeremony();
+          }
+          save(); checkTitles(); renderAll(); done();
+        };
+      });
+    }, 700);
+  }
+
+  /* ---------------- day rollover / penalties ---------------- */
+  function rollover() {
+    const t = today();
+    if (S.lastDay >= t) return;
+    let failed = [];
+    const start = daysBetween(S.lastDay, t) > 14 ? addDays(t, -14) : S.lastDay;
+    for (let k = start; k < t; k = addDays(k, 1)) {
+      for (const q of S.quests) if (isSched(q, k) && !q.done[k]) failed.push([q.name, k]);
+    }
+    S.lastDay = t;
+    if (failed.length && S.awakened) {
+      const pen = Math.min(S.player.gold, failed.length * 10);
+      S.player.gold -= pen;
+      log(`<b style="color:var(--red)">Penalty</b>: ${failed.length} quest${failed.length > 1 ? 's' : ''} failed, -${pen}G`);
+      enqueue((done) => {
+        flash('red'); shake(); sfx.warn(); haptic(3);
+        const shown = failed.slice(0, 5).map(([n, k]) => [esc(n), `<span style="color:var(--red)">FAILED · ${fmtDate(k)}</span>`]);
+        if (failed.length > 5) shown.push([`+${failed.length - 5} more`, '']);
+        openOverlay(`${head('WARNING', '', '!')}
+          <div class="ov-body"><div class="ov-big" style="font-size:30px;color:#fff;text-shadow:0 0 20px var(--red)">PENALTY</div>
+          <div class="ov-sub">Assigned daily quests were left incomplete.<br>The System has applied a penalty.</div>
+          ${rows([...shown, ['Gold confiscated', `-${pen}G`], ['Quest streaks', 'reset']])}
+          <button class="btn danger block" data-ov="ok">Acknowledge</button></div>`, 'red');
+        ov.querySelector('[data-ov=ok]').onclick = done;
+      });
+    }
+    save();
+  }
+
+  /* ---------------- gates ---------------- */
+  function clearGate(id) {
+    const g = S.gates.find((x) => x.id === id); if (!g || g.cleared) return;
+    g.cleared = today();
+    S.stats.gatesCleared++; if (g.rank === 'S') S.stats.sCleared++;
+    const R = GATE[g.rank];
+    closeSheet();
+    log(`Gate cleared: <b>${esc(g.name)}</b> [${g.rank}]`);
+    enqueue((done) => {
+      flash(); shake(); sfx.clear(); haptic(3);
+      addBurst(A.RANK_COLORS[g.rank]);
+      setTimeout(() => burst(MW / 2, MH * 0.35, A.RANK_COLORS[g.rank], 90, 2), 80);
+      openOverlay(`${head('DUNGEON CLEAR', `${g.rank}-RANK`)}
+        <div class="ov-body"><div style="width:160px;height:160px;margin:0 auto;filter:saturate(.3) brightness(.7)">${A.gatePortal(g.seed, g.rank)}</div>
+        <div class="ov-big" style="font-size:28px">GATE CLOSED</div>
+        <div class="ov-sub">${esc(g.name)}</div>
+        ${rows([['Experience', `+${R.xp} XP`], ['Gold', `+${R.gold}G`], [STAT_NAMES[g.stat], '+1 progress'], ['Shade essence', `+${R.ess}`]])}
+        <button class="btn block" data-ov="ok">Collect</button></div>`);
+      ov.querySelector('[data-ov=ok]').onclick = () => {
+        const c = centerOf(ov.querySelector('[data-ov=ok]'));
+        gain(R.xp, R.gold, g.stat, c);
+        S.essence += R.ess;
+        while (S.essence >= ESS_NEED) {
+          S.essence -= ESS_NEED;
+          S.pending.push({ seed: (Math.random() * 2 ** 31) | 0, rank: g.rank, source: g.name });
+        }
+        save(); renderAll(); checkTitles();
+        done();
+        if (S.pending.length) bindCeremony();
+      };
+    });
+  }
+
+  /* ---------------- shade binding ---------------- */
+  function bindCeremony() {
+    enqueue((done) => {
+      const p = S.pending[0];
+      if (!p) { done(); return; }
+      const art = A.shadeSVG(p.seed, p.rank, { dark: true });
+      openOverlay(`${head('SHADE DETECTED', `${p.rank}-RANK`, '◆')}
+        <div class="ov-body">
+          <div class="ov-sub" style="margin-bottom:4px">Essence has gathered into a form.<br>It waits at the edge of the dark.</div>
+          <div class="bind-stage">${art.svg}</div>
+          <div class="ov-name" style="opacity:0">${esc(art.name)}</div>
+          <div class="ov-epi" style="opacity:0">${esc(art.epithet)} · ${art.cls}</div>
+          <div style="height:14px"></div>
+          <button class="hold" data-hold><div class="fill"></div><span>HOLD TO BIND</span></button>
+        </div>`, 'violet');
+      manaHueTarget = 265;
+      const btn = ov.querySelector('[data-hold]'), fill = btn.querySelector('.fill'), stage = ov.querySelector('.bind-stage svg');
+      let t0 = 0, raf = 0, prog = 0, finished = false;
+      const DUR = 1400;
+      const tick = (t) => {
+        if (!t0) t0 = t;
+        prog = clamp((t - t0) / DUR, 0, 1);
+        fill.style.width = prog * 100 + '%';
+        stage.style.filter = `brightness(${1 + prog * 1.4}) drop-shadow(0 0 ${prog * 20}px ${art.color})`;
+        if (Math.random() < 0.3) { const c = centerOf(stage); burst(c[0] + (Math.random() - 0.5) * 160, c[1] + 80, art.color, 2, 0.5); }
+        if (prog >= 1) return finish();
+        raf = requestAnimationFrame(tick);
+      };
+      const start = (e) => { e.preventDefault(); if (finished) return; btn.classList.add('holding'); t0 = 0; holdStart(); haptic(); raf = requestAnimationFrame(tick); };
+      const stop = () => {
+        if (finished) return; cancelAnimationFrame(raf); holdStop(); btn.classList.remove('holding');
+        fill.style.transition = 'width .3s'; fill.style.width = '0'; stage.style.filter = ''; setTimeout(() => (fill.style.transition = ''), 300);
+      };
+      const finish = () => {
+        finished = true; holdStop(); btn.classList.remove('holding');
+        flash('violet'); shake(); sfx.bindFinish(); haptic(3);
+        const c = centerOf(stage); burst(c[0], c[1], art.color, 90, 2);
+        stage.classList.remove('unbound'); stage.style.filter = `drop-shadow(0 0 14px ${art.color})`;
+        ov.querySelector('.ov-name').style.cssText = 'opacity:1;transition:opacity .6s .3s';
+        ov.querySelector('.ov-epi').style.cssText = 'opacity:1;transition:opacity .6s .6s';
+        S.pending.shift();
+        S.shades.unshift({ id: rid(), seed: p.seed, rank: p.rank, source: p.source, born: today() });
+        log(`Shade bound: <b>${esc(art.name)}</b> [${p.rank}]`);
+        save(); renderAll(); checkTitles();
+        btn.outerHTML = `<button class="btn violet block" data-ov="ok">Join the army</button>`;
+        ov.querySelector('[data-ov=ok]').onclick = () => { manaHueTarget = currentTab === 'army' ? 265 : 195; done(); if (S.pending.length) bindCeremony(); };
+      };
+      btn.addEventListener('pointerdown', start);
+      btn.addEventListener('pointerup', stop); btn.addEventListener('pointerleave', stop); btn.addEventListener('pointercancel', stop);
+    });
+  }
+
+  /* ---------------- rendering ---------------- */
+  let currentTab = 'status';
+  const scr = (n) => $('#s-' + n);
+
+  function renderStatus() {
+    const p = S.player, li = levelInfo(), r = rankOf(li.L);
+    const tq = todayQuests(), dn = tq.filter((q) => q.done[today()]).length;
+    const ps = perfectStreak();
+    const day = daysBetween(S.created, today()) + 1;
+    const C = 2 * Math.PI * 36, frac = tq.length ? dn / tq.length : 0;
+    scr('status').innerHTML = `
+      <div class="vista">${A.vista(today())}<div class="stamp">DAY ${day} · ${today().replace(/-/g, '.')}</div>
+        <button class="gear" data-act="settings" aria-label="Settings"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button></div>
+      <div class="hero">
+        <div class="sys">
+          <div class="hero-top">
+            <div class="lvl"><div class="num">${li.L}</div><div class="lab">LEVEL</div></div>
+            <div class="who"><div class="name">${esc(p.name || 'Player')}</div><div class="title">${esc(p.title)}</div>
+              <div class="mono dim" style="font-size:12px;margin-top:4px">CLASS: ${esc(classOf())}</div></div>
+            ${A.rankSigil(r, 66)}
+          </div>
+          <div class="bar" id="xpbar"><i style="width:${(li.into / li.need) * 100}%"></i></div>
+          <div class="bar-meta"><span>EXP</span><span><b>${li.into}</b> / ${li.need}</span></div>
+          <div class="chips">
+            <span class="chip gold">◈ ${p.gold}G</span>
+            <span class="chip fire">🔥 ${ps} day${ps === 1 ? '' : 's'}</span>
+            <span class="chip vio">◆ ${S.shades.length} shade${S.shades.length === 1 ? '' : 's'}</span>
+          </div>
+        </div>
+        <div class="sys">
+          ${head('STATUS', p.pts ? `${p.pts} PTS` : '')}
+          <div class="stats ${p.pts ? 'alloc' : ''}">
+            ${STATS.map((s) => `<div class="stat" style="--c:${STAT_C[s]}"><span class="g">${A.glyph(s, 18)}</span><span class="k">${s}</span><span class="v" data-stat="${s}">${statVal(s)}</span><button class="plus" data-act="alloc" data-s="${s}" aria-label="Add point to ${s}">+</button></div>`).join('')}
+            <div class="stat" style="--c:var(--gold)"><span class="g" style="color:var(--gold)">◈</span><span class="k">PWR</span><span class="v">${STATS.reduce((a, s) => a + statVal(s), 0)}</span></div>
+          </div>
+          ${p.pts ? `<div class="alloc-note">▲ ${p.pts} UNALLOCATED POINT${p.pts > 1 ? 'S' : ''} — TAP + TO ASSIGN ▲</div>` : ''}
+        </div>
+        <div class="sys">
+          ${head('TODAY', `<span class="timer" data-timer></span>`)}
+          <div class="ring-wrap">
+            <svg class="ring" viewBox="0 0 84 84"><circle class="bg" cx="42" cy="42" r="36"/><circle class="fg" cx="42" cy="42" r="36" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - frac)}"/><text x="42" y="49" text-anchor="middle">${dn}/${tq.length}</text></svg>
+            <div style="flex:1">
+              <div style="font-weight:600;font-size:16px">${!tq.length ? 'No quests today' : dn === tq.length ? 'All daily quests cleared' : `${tq.length - dn} quest${tq.length - dn > 1 ? 's' : ''} remaining`}</div>
+              <div class="dim" style="font-size:13px;margin:4px 0 10px">${dn === tq.length && tq.length ? 'The System acknowledges your effort.' : 'Failure to complete will result in a penalty.'}</div>
+              <button class="btn" style="padding:9px 14px;font-size:12px" data-act="tab" data-tab="quests">Open quests</button>
+            </div>
+          </div>
+        </div>
+        <div class="sys">
+          ${head('SYSTEM LOG')}
+          <div class="log">${S.log.slice(0, 7).map((l) => `<div><span style="opacity:.5">[${new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}]</span> ${l.text}</div>`).join('') || '<div>Awaiting activity…</div>'}</div>
+        </div>
+      </div>`;
+    tickTimers();
+  }
+  function classOf() {
+    const top = STATS.map((s) => [s, statVal(s)]).sort((a, b) => b[1] - a[1]);
+    if (top[0][1] - top[4][1] < 2) return 'Unawakened Talent';
+    const m = { STR: 'Vanguard', AGI: 'Phantom', VIT: 'Warden', INT: 'Sage', WIL: 'Ascetic' };
+    const m2 = { STR: 'Berserker', AGI: 'Duelist', VIT: 'Paladin', INT: 'Archmage', WIL: 'Monk' };
+    return top[0][1] - top[1][1] >= 4 ? m2[top[0][0]] : m[top[0][0]];
+  }
+
+  function questCard(q, active) {
+    const k = today(), done = !!q.done[k], st = streakOf(q);
+    const xp = Math.round(DIFF[q.diff].xp * (1 + Math.min(done ? st - 1 : st, 20) * 0.025));
+    return `<div class="quest ${done ? 'done' : ''} ${active ? '' : 'off'}" style="--c:${STAT_C[q.stat]}" data-act="${active ? 'toggle' : ''}" data-id="${q.id}">
+      <div class="sweep"></div>
+      <div class="box"><svg viewBox="0 0 24 24"><path d="M5 12.5 L10 17.5 L19 7"/></svg></div>
+      <div class="qb"><div class="qn">${esc(q.name)}</div>
+        <div class="qm"><span class="g">${A.glyph(q.stat, 13)}${q.stat}</span><span class="diff">${'◆'.repeat(q.diff)}${'◇'.repeat(3 - q.diff)}</span><span>${active ? `+${xp}XP` : q.days.length === 7 ? 'daily' : q.days.map((d) => DOW[d]).join('')}</span><span class="streak">${st ? '🔥' + st : ''}</span></div></div>
+      <button class="more" data-act="editq" data-id="${q.id}" aria-label="Edit"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+    </div>`;
+  }
+  function renderQuests() {
+    const tq = todayQuests(), other = S.quests.filter((q) => !isSched(q, today()));
+    const dn = tq.filter((q) => q.done[today()]).length;
+    scr('quests').innerHTML = `
+      <div class="h1"><span class="glitch">Daily Quests</span><small class="timer" data-timer></small></div>
+      <div class="sys">
+        ${head('QUEST INFO', fmtDate(today()).toUpperCase())}
+        <div class="daily-head"><div class="daily-goal">GOAL <b data-qcount>${dn}/${tq.length}</b></div><div class="mono dim" style="font-size:12px">Clear all → bonus</div></div>
+        ${tq.length ? tq.map((q) => questCard(q, true)).join('') : `<div class="empty">No quests assigned for today.<br>Tap <b style="color:var(--cyan)">◆+</b> to add one.</div>`}
+      </div>
+      ${other.length ? `<div class="label section-t">Not scheduled today</div>${other.map((q) => questCard(q, false)).join('')}` : ''}
+      <div class="mono dim" style="font-size:12px;text-align:center;margin-top:14px;line-height:1.6">Streaks multiply XP (up to +50%).<br>Missed quests cost gold at midnight.</div>`;
+    tickTimers();
+  }
+  function updateQuestHeader() {
+    const tq = todayQuests(), dn = tq.filter((q) => q.done[today()]).length;
+    const el = $('[data-qcount]'); if (el) el.textContent = `${dn}/${tq.length}`;
+  }
+
+  function renderGates() {
+    const open = S.gates.filter((g) => !g.cleared).sort((a, b) => (a.due || '9999') .localeCompare(b.due || '9999') || RANKS.indexOf(b.rank) - RANKS.indexOf(a.rank));
+    const cleared = S.gates.filter((g) => g.cleared).sort((a, b) => b.cleared.localeCompare(a.cleared)).slice(0, 12);
+    const t = today();
+    scr('gates').innerHTML = `
+      <div class="h1"><span>Gates</span><small>${open.length} OPEN</small></div>
+      <div class="sys violet">
+        ${head('SHADE ESSENCE', `${S.essence}/${ESS_NEED}`, '◆')}
+        <div class="essence"><div class="pips">${Array.from({ length: ESS_NEED }, (_, i) => `<i class="${i < S.essence ? 'on' : ''}"></i>`).join('')}</div>
+        <div class="dim" style="font-size:13px;line-height:1.4">Clearing gates gathers essence. At ${ESS_NEED}, a shade rises to be bound.</div></div>
+      </div>
+      ${open.length ? `<div class="gate-list">${open.map((g) => {
+        const od = g.due && g.due < t;
+        return `<button class="gate ${od ? 'overdue' : ''}" style="--rc:${A.RANK_COLORS[g.rank]}" data-act="gate" data-id="${g.id}">
+          <div class="art">${A.gatePortal(g.seed, g.rank)}</div><span class="rk">${g.rank}</span>
+          <div class="gn">${esc(g.name)}</div>
+          <div class="gm"><span style="color:${STAT_C[g.stat]}">${g.stat}</span><span class="due">${g.due ? (od ? 'OVERDUE' : g.due === t ? 'TODAY' : fmtDate(g.due)) : '—'}</span></div></button>`;
+      }).join('')}</div>` : `<div class="empty"><div style="width:150px;height:150px;margin:0 auto;opacity:.6">${A.gatePortal(7, 'E')}</div>No open gates.<br>Gates are one-time tasks and goals — bigger ones are higher rank.<br>Tap <b style="color:var(--cyan)">◆+</b> to open one.</div>`}
+      ${cleared.length ? `<div class="label section-t">Recently cleared</div>${cleared.map((g) => `<div class="reward" style="border-color:var(--line-dim)"><span class="rk" style="color:${A.RANK_COLORS[g.rank]};font-weight:700;width:18px">${g.rank}</span><span class="rn dim" style="text-decoration:line-through">${esc(g.name)}</span><span class="mono dim" style="font-size:12px">${fmtDate(g.cleared)}</span><button class="more" style="color:var(--dim);width:30px" data-act="delgate" data-id="${g.id}">✕</button></div>`).join('')}` : ''}`;
+  }
+
+  function renderArmy() {
+    const w = { E: 1, D: 2, C: 4, B: 7, A: 11, S: 16 };
+    const power = S.shades.reduce((a, s) => a + w[s.rank], 0);
+    scr('army').innerHTML = `
+      <div class="h1"><span>Shadow Army</span><small>${S.shades.length} BOUND</small></div>
+      <div class="sys violet">
+        ${head('LEGION', `PWR ${power}`, '◆')}
+        <div class="row" style="text-align:center">${RANKS.map((r) => `<div><div style="font-weight:700;color:${A.RANK_COLORS[r]};text-shadow:0 0 8px ${A.RANK_COLORS[r]}">${r}</div><div class="mono" style="font-size:15px">${S.shades.filter((s) => s.rank === r).length}</div></div>`).join('')}</div>
+      </div>
+      ${S.shades.length ? `<div class="army">${S.shades.map((s) => {
+        const a = A.shadeSVG(s.seed, s.rank);
+        return `<button class="shade" style="--rc:${A.RANK_COLORS[s.rank]}" data-act="shade" data-id="${s.id}"><div class="art">${a.svg}</div><span class="rk">${s.rank}</span><div class="sn">${esc(a.name)}</div><div class="sc">${a.cls}</div></button>`;
+      }).join('')}</div>` : `<div class="empty"><div class="art">${A.shadeSVG(424242, 'B', { dark: true }).svg}</div>Your army is empty.<br>Clear gates to gather essence, or hold a 7-day perfect streak — shades answer to discipline.</div>`}
+      ${S.pending.length ? `<button class="btn violet block" style="margin-top:14px" data-act="bindpending">${S.pending.length} shade${S.pending.length > 1 ? 's' : ''} waiting — bind now</button>` : ''}`;
+  }
+
+  function renderShop() {
+    const p = S.player;
+    scr('shop').innerHTML = `
+      <div class="h1"><span>Shop</span><small style="color:var(--gold);font-size:16px">◈ ${p.gold}G</small></div>
+      <div class="sys gold">
+        ${head('REWARDS', '', '◈')}
+        ${S.rewards.length ? S.rewards.map((r) => `<div class="reward"><span class="rn">${esc(r.name)}</span><button class="more" style="color:var(--dim);width:30px" data-act="editr" data-id="${r.id}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button><button class="buy" data-act="buy" data-id="${r.id}" ${p.gold < r.cost ? 'disabled' : ''}>${r.cost}G</button></div>`).join('') : `<div class="empty">Set real-life rewards and spend the gold you earn on them.<br>Tap <b style="color:var(--gold)">◆+</b> to add one.</div>`}
+      </div>
+      <div class="sys gold">
+        ${head('TITLES', `${p.titles.length}/${TITLES.length}`, '★')}
+        <div class="titles">${TITLES.map((t) => { const has = p.titles.includes(t.id); return `<button class="ttl ${has ? '' : 'lock'}" ${has ? `data-act="equip" data-t="${esc(t.id)}"` : `data-act="titlehint" data-t="${esc(t.d)}"`} style="${p.title === t.id ? 'background:rgba(255,204,77,.15);box-shadow:0 0 10px rgba(255,204,77,.3)' : ''}">${has ? esc(t.id) : '???'}</button>`; }).join('')}</div>
+        <div class="mono dim" style="font-size:12px;margin-top:10px">Tap an unlocked title to equip it.</div>
+      </div>`;
+  }
+
+  function renderAll() { renderStatus(); renderQuests(); renderGates(); renderArmy(); renderShop(); updateDots(); }
+  function updateDots() {
+    const tq = todayQuests();
+    $('#qdot').classList.toggle('show', S.awakened && tq.some((q) => !q.done[today()]));
+    $('#sdot').classList.toggle('show', S.player.pts > 0);
+    $('#adot').classList.toggle('show', S.pending.length > 0);
+  }
+
+  function tickTimers() {
+    const now = new Date(), mid = new Date(now); mid.setHours(24, 0, 0, 0);
+    const s = Math.floor((mid - now) / 1000);
+    const t = `⏱ ${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    $$('[data-timer]').forEach((el) => (el.textContent = t));
+  }
+  setInterval(() => {
+    tickTimers();
+    if (S.awakened && S.lastDay < today()) { rollover(); renderAll(); }
+  }, 1000);
+
+  /* ---------------- navigation ---------------- */
+  function go(tab) {
+    currentTab = tab;
+    $$('.screen').forEach((s) => s.classList.toggle('on', s.id === 's-' + tab));
+    $$('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
+    const fab = $('#fab');
+    fab.classList.toggle('hide', !['quests', 'gates', 'shop'].includes(tab));
+    manaHueTarget = tab === 'army' ? 265 : tab === 'shop' ? 45 : tab === 'gates' ? 215 : 195;
+    if (tab === 'quests') setTimeout(() => $$('#s-quests .glitch').forEach((g) => { g.classList.remove('go'); void g.offsetWidth; g.classList.add('go'); }), 50);
+    if (tab === 'status') {
+      const bar = $('#xpbar'); if (bar) { bar.classList.remove('shine'); void bar.offsetWidth; bar.classList.add('shine'); }
+    }
+  }
+
+  /* ---------------- sheets ---------------- */
+  const sheet = $('#sheet'), scrim = $('#scrim');
+  function openSheet(html) { sheet.innerHTML = `<div class="grab"></div>${html}`; sheet.scrollTop = 0; sheet.classList.add('on'); scrim.classList.add('on'); sfx.open(); }
+  function closeSheet() { sheet.classList.remove('on'); scrim.classList.remove('on'); }
+  scrim.addEventListener('click', closeSheet);
+  // swipe down to close
+  let sy = null;
+  sheet.addEventListener('touchstart', (e) => { if (sheet.scrollTop <= 0) sy = e.touches[0].clientY; }, { passive: true });
+  sheet.addEventListener('touchmove', (e) => { if (sy !== null && e.touches[0].clientY - sy > 90) { sy = null; closeSheet(); } }, { passive: true });
+  sheet.addEventListener('touchend', () => (sy = null));
+
+  const statSeg = (sel) => `<div class="seg" data-seg="stat">${STATS.map((s) => `<button type="button" class="${s === sel ? 'on' : ''}" data-v="${s}" style="--c:${STAT_C[s]}"><span class="g">${A.glyph(s, 15)}</span>${s}</button>`).join('')}</div>`;
+  function bindSegs(root) {
+    $$('[data-seg]', root).forEach((seg) => {
+      const multi = seg.dataset.multi === '1';
+      seg.addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b || !b.dataset.v) return;
+        sfx.tap(); haptic();
+        if (multi) b.classList.toggle('on');
+        else { $$('button', seg).forEach((x) => x.classList.remove('on')); b.classList.add('on'); }
+        seg.dispatchEvent(new CustomEvent('segchange'));
+      });
+    });
+  }
+  const segVal = (root, name) => $(`[data-seg=${name}] button.on`, root)?.dataset.v;
+  const segVals = (root, name) => $$(`[data-seg=${name}] button.on`, root).map((b) => b.dataset.v);
+
+  function questSheet(q) {
+    const e = q || { name: '', stat: 'WIL', diff: 2, days: [0, 1, 2, 3, 4, 5, 6] };
+    openSheet(`<div class="sys" style="margin:0">
+      ${head(q ? 'EDIT QUEST' : 'NEW DAILY QUEST')}
+      <div class="field"><span class="label">Quest</span><input class="inp" id="f-name" maxlength="60" placeholder="e.g. 50 push-ups" value="${esc(e.name)}"></div>
+      <div class="field"><span class="label">Trains</span>${statSeg(e.stat)}<div class="hint" id="f-stathint">${STAT_NAMES[e.stat]}</div></div>
+      <div class="field"><span class="label">Difficulty</span><div class="seg" data-seg="diff">${[1, 2, 3].map((d) => `<button type="button" class="${d === e.diff ? 'on' : ''}" data-v="${d}">${'◆'.repeat(d)} ${DIFF[d].n}</button>`).join('')}</div><div class="hint" id="f-diffhint"></div></div>
+      <div class="field"><span class="label">Repeats on</span><div class="seg days" data-seg="days" data-multi="1">${DOW.map((d, i) => `<button type="button" class="${e.days.includes(i) ? 'on' : ''}" data-v="${i}">${d}</button>`).join('')}</div>
+        <div class="seg" style="margin-top:8px"><button type="button" data-quick="all">Every day</button><button type="button" data-quick="wk">Weekdays</button><button type="button" data-quick="we">Weekends</button></div></div>
+      <button class="btn block" id="f-save">${q ? 'Save changes' : 'Register quest'}</button>
+      ${q ? `<div class="row" style="margin-top:10px"><button class="btn ghost" id="f-del" style="color:var(--red)">Delete quest</button></div>` : ''}
+    </div>`);
+    bindSegs(sheet);
+    const upd = () => {
+      const d = +segVal(sheet, 'diff'); $('#f-diffhint').textContent = `+${DIFF[d].xp} XP · +${DIFF[d].gold}G per clear`;
+      $('#f-stathint').textContent = STAT_NAMES[segVal(sheet, 'stat')];
+    };
+    upd(); $$('[data-seg]', sheet).forEach((s) => s.addEventListener('segchange', upd));
+    $$('[data-quick]', sheet).forEach((b) => b.onclick = () => {
+      const set = { all: [0, 1, 2, 3, 4, 5, 6], wk: [1, 2, 3, 4, 5], we: [0, 6] }[b.dataset.quick];
+      $$('[data-seg=days] button', sheet).forEach((x) => x.classList.toggle('on', set.includes(+x.dataset.v))); sfx.tap(); haptic();
+    });
+    $('#f-save').onclick = () => {
+      const name = $('#f-name').value.trim(); const days = segVals(sheet, 'days').map(Number).sort();
+      if (!name) { shake($('#f-name')); toast('Name the quest', 'red'); return; }
+      if (!days.length) { toast('Pick at least one day', 'red'); return; }
+      if (q) Object.assign(q, { name, stat: segVal(sheet, 'stat'), diff: +segVal(sheet, 'diff'), days });
+      else { S.quests.push({ id: rid(), name, stat: segVal(sheet, 'stat'), diff: +segVal(sheet, 'diff'), days, created: today(), done: {}, award: {} }); log(`Quest registered: <b>${esc(name)}</b>`); }
+      save(); closeSheet(); renderAll(); sfx.check(); toast(q ? 'Quest updated' : 'Quest registered');
+    };
+    if (q) $('#f-del').onclick = () => confirmSheet(`Delete “${esc(q.name)}”? Its history and streak will be lost.`, () => { S.quests = S.quests.filter((x) => x.id !== q.id); save(); renderAll(); });
+  }
+
+  function gateSheet(g) {
+    const e = g || { name: '', rank: 'D', stat: 'INT', due: '' };
+    openSheet(`<div class="sys" style="margin:0">
+      ${head(g ? 'EDIT GATE' : 'OPEN A GATE')}
+      <div class="field"><span class="label">Objective</span><input class="inp" id="f-name" maxlength="70" placeholder="e.g. Finish the IN252 project" value="${esc(e.name)}"></div>
+      <div class="field"><span class="label">Gate rank (size of the task)</span><div class="seg ranks" data-seg="rank">${RANKS.map((r) => `<button type="button" class="${r === e.rank ? 'on' : ''}" data-v="${r}" style="--c:${A.RANK_COLORS[r]};color:${A.RANK_COLORS[r]}">${r}</button>`).join('')}</div><div class="hint" id="f-rankhint"></div></div>
+      <div class="field"><span class="label">Trains</span>${statSeg(e.stat)}</div>
+      <div class="field"><span class="label">Deadline (optional)</span><input class="inp" type="date" id="f-due" value="${e.due || ''}"></div>
+      <button class="btn block" id="f-save">${g ? 'Save changes' : 'Open gate'}</button>
+      ${g ? `<div class="row" style="margin-top:10px"><button class="btn ghost" id="f-del" style="color:var(--red)">Delete gate</button></div>` : ''}
+    </div>`);
+    bindSegs(sheet);
+    const upd = () => { const r = segVal(sheet, 'rank'); const R = GATE[r]; $('#f-rankhint').innerHTML = `${R.hint} · <span style="color:var(--cyan)">+${R.xp} XP</span> · <span style="color:var(--gold)">+${R.gold}G</span> · <span style="color:var(--violet)">+${R.ess} essence</span>`; };
+    upd(); $('[data-seg=rank]', sheet).addEventListener('segchange', upd);
+    $('#f-save').onclick = () => {
+      const name = $('#f-name').value.trim();
+      if (!name) { shake($('#f-name')); toast('Name the gate', 'red'); return; }
+      const vals = { name, rank: segVal(sheet, 'rank'), stat: segVal(sheet, 'stat'), due: $('#f-due').value || null };
+      if (g) Object.assign(g, vals);
+      else {
+        S.gates.push({ id: rid(), ...vals, created: today(), cleared: null, seed: (Math.random() * 2 ** 31) | 0 });
+        log(`A <b>${vals.rank}-Rank</b> gate has opened`);
+      }
+      save(); closeSheet(); renderGates();
+      if (!g) { flash('cyan'); sfx.open(); haptic(2); toast(`A ${vals.rank}-Rank gate has appeared`); }
+    };
+    if (g) $('#f-del').onclick = () => confirmSheet(`Delete gate “${esc(g.name)}”?`, () => { S.gates = S.gates.filter((x) => x.id !== g.id); save(); renderGates(); });
+  }
+
+  function gateDetail(g) {
+    const R = GATE[g.rank], c = A.RANK_COLORS[g.rank], t = today();
+    openSheet(`<div class="sys" style="margin:0;--line:${c}88">
+      ${head(`${g.rank}-RANK GATE`, g.due ? (g.due < t ? '<span style="color:var(--red)">OVERDUE</span>' : g.due === t ? 'DUE TODAY' : 'DUE ' + fmtDate(g.due).toUpperCase()) : '')}
+      <div style="width:220px;height:220px;margin:-6px auto 0">${A.gatePortal(g.seed, g.rank, { live: true })}</div>
+      <div style="text-align:center;font-size:20px;font-weight:700;margin:4px 0 2px">${esc(g.name)}</div>
+      <div class="mono dim" style="text-align:center;font-size:12px">Opened ${fmtDate(g.created)} · trains <span style="color:${STAT_C[g.stat]}">${STAT_NAMES[g.stat]}</span></div>
+      ${rows([['Clear reward', `+${R.xp} XP · +${R.gold}G`], ['Shade essence', `+${R.ess}`]])}
+      <button class="btn block" id="f-clear" style="border-color:${c};box-shadow:0 0 18px ${c}66">Clear gate</button>
+      <div class="row" style="margin-top:10px"><button class="btn ghost" id="f-edit">Edit</button></div>
+    </div>`);
+    $('#f-clear').onclick = () => clearGate(g.id);
+    $('#f-edit').onclick = () => { closeSheet(); setTimeout(() => gateSheet(g), 300); };
+  }
+
+  function rewardSheet(r) {
+    const e = r || { name: '', cost: 100 };
+    openSheet(`<div class="sys gold" style="margin:0">
+      ${head(r ? 'EDIT REWARD' : 'NEW REWARD', '', '◈')}
+      <div class="field"><span class="label">Reward</span><input class="inp" id="f-name" maxlength="60" placeholder="e.g. Movie night" value="${esc(e.name)}"></div>
+      <div class="field"><span class="label">Cost (gold)</span><input class="inp" id="f-cost" type="number" inputmode="numeric" min="1" value="${e.cost}">
+        <div class="seg" style="margin-top:8px">${[50, 100, 250, 500, 1000].map((v) => `<button type="button" data-c="${v}">${v}</button>`).join('')}</div>
+        <div class="hint">A normal daily quest pays ~8G. A full day pays ~60G.</div></div>
+      <button class="btn gold block" id="f-save">${r ? 'Save' : 'Add reward'}</button>
+      ${r ? `<div class="row" style="margin-top:10px"><button class="btn ghost" id="f-del" style="color:var(--red)">Delete reward</button></div>` : ''}
+    </div>`);
+    $$('[data-c]', sheet).forEach((b) => b.onclick = () => { $('#f-cost').value = b.dataset.c; sfx.tap(); haptic(); });
+    $('#f-save').onclick = () => {
+      const name = $('#f-name').value.trim(), cost = Math.max(1, parseInt($('#f-cost').value, 10) || 0);
+      if (!name) { shake($('#f-name')); return; }
+      if (r) Object.assign(r, { name, cost }); else S.rewards.push({ id: rid(), name, cost });
+      save(); closeSheet(); renderShop();
+    };
+    if (r) $('#f-del').onclick = () => { S.rewards = S.rewards.filter((x) => x.id !== r.id); save(); closeSheet(); renderShop(); };
+  }
+
+  function confirmSheet(msg, yes) {
+    closeSheet();
+    setTimeout(() => {
+      openSheet(`<div class="sys red" style="margin:0">${head('CONFIRM')}<div style="margin-bottom:16px;line-height:1.5">${msg}</div>
+        <div class="row"><button class="btn ghost" id="c-no">Cancel</button><button class="btn danger" id="c-yes">Delete</button></div></div>`);
+      $('#c-no').onclick = closeSheet;
+      $('#c-yes').onclick = () => { yes(); closeSheet(); sfx.uncheck(); };
+    }, 300);
+  }
+
+  function settingsSheet() {
+    openSheet(`<div class="sys" style="margin:0">
+      ${head('SETTINGS')}
+      <div class="field"><span class="label">Player name</span><input class="inp" id="f-name" maxlength="24" value="${esc(S.player.name)}"></div>
+      <div class="field"><span class="label">Feedback</span><div class="seg" data-seg="fb" data-multi="1">
+        <button type="button" data-v="sound" class="${S.settings.sound ? 'on' : ''}">♪ Sound</button>
+        <button type="button" data-v="haptics" class="${S.settings.haptics ? 'on' : ''}">≋ Haptics</button></div>
+        <div class="hint">Haptics need iOS 18 or later.</div></div>
+      <div class="field"><span class="label">Your data (stored only on this device)</span>
+        <div class="row"><button class="btn ghost" id="f-exp">Export backup</button><button class="btn ghost" id="f-imp">Import</button></div></div>
+      <button class="btn block" id="f-save">Save</button>
+      <div style="height:22px"></div>
+      <button class="hold" id="f-reset" style="border-color:var(--red);box-shadow:0 0 12px rgba(255,59,92,.3);font-size:12px;letter-spacing:.25em"><div class="fill" style="background:rgba(255,59,92,.6)"></div><span>HOLD TO ERASE EVERYTHING</span></button>
+      <div class="mono dim" style="font-size:11px;text-align:center;margin-top:14px">THE SYSTEM · offline · v1.0</div>
+    </div>`);
+    bindSegs(sheet);
+    $('#f-save').onclick = () => {
+      S.player.name = $('#f-name').value.trim() || S.player.name;
+      const fb = segVals(sheet, 'fb'); S.settings.sound = fb.includes('sound'); S.settings.haptics = fb.includes('haptics');
+      save(); closeSheet(); renderAll();
+    };
+    $('#f-exp').onclick = exportData;
+    $('#f-imp').onclick = () => $('#importer').click();
+    const rb = $('#f-reset'), fill = rb.querySelector('.fill'); let t0, raf;
+    const tk = (t) => { if (!t0) t0 = t; const p = (t - t0) / 2200; fill.style.width = Math.min(1, p) * 100 + '%'; if (p >= 1) { localStorage.removeItem(KEY); location.reload(); return; } raf = requestAnimationFrame(tk); };
+    rb.addEventListener('pointerdown', (e) => { e.preventDefault(); t0 = 0; raf = requestAnimationFrame(tk); haptic(); });
+    const st = () => { cancelAnimationFrame(raf); fill.style.width = 0; };
+    rb.addEventListener('pointerup', st); rb.addEventListener('pointerleave', st); rb.addEventListener('pointercancel', st);
+  }
+  async function exportData() {
+    const blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' });
+    const name = `system-backup-${today()}.json`;
+    try {
+      const file = new File([blob], name, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'System backup' }); return; }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  $('#importer').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const d = JSON.parse(await f.text());
+      if (!d || !d.player || !Array.isArray(d.quests)) throw new Error('bad');
+      S = Object.assign(fresh(), d); save(); closeSheet(); renderAll(); toast('Backup restored');
+    } catch (err) { toast('That file is not a System backup', 'red'); }
+    e.target.value = '';
+  });
+
+  function shadeDetail(s) {
+    const a = A.shadeSVG(s.seed, s.rank);
+    manaHueTarget = 265;
+    openOverlay(`${head('SHADE', `${s.rank}-RANK`, '◆')}
+      <div class="ov-body"><div class="bind-stage" style="filter:drop-shadow(0 0 14px ${a.color})">${a.svg}</div>
+      <div class="ov-name">${esc(a.name)}</div><div class="ov-epi">${esc(a.epithet)}</div>
+      ${rows([['Class', a.cls], ['Rank', s.rank], ['Bound', fmtDate(s.born)], ['Origin', esc(s.source).slice(0, 26)]])}
+      <button class="btn violet block" data-ov="ok">Dismiss</button></div>`, 'violet');
+    ov.querySelector('[data-ov=ok]').onclick = closeOverlay;
+  }
+
+  /* ---------------- global input ---------------- */
+  document.addEventListener('pointerdown', () => ac(), { once: true });
+  document.addEventListener('click', (e) => {
+    const tabBtn = e.target.closest('.tab');
+    if (tabBtn) { if (tabBtn.dataset.tab !== currentTab) { sfx.tap(); haptic(); go(tabBtn.dataset.tab); } return; }
+    const t = e.target.closest('[data-act]'); if (!t || !t.dataset.act) return;
+    const id = t.dataset.id, act = t.dataset.act;
+    if (act === 'toggle') { if (e.target.closest('.more')) return; toggleQuest(id, t); return; }
+    sfx.tap();
+    if (act === 'editq') { e.stopPropagation(); questSheet(S.quests.find((q) => q.id === id)); }
+    else if (act === 'gate') gateDetail(S.gates.find((g) => g.id === id));
+    else if (act === 'delgate') confirmSheet('Remove this cleared gate from the record?', () => { S.gates = S.gates.filter((g) => g.id !== id); save(); renderGates(); });
+    else if (act === 'shade') shadeDetail(S.shades.find((s) => s.id === id));
+    else if (act === 'bindpending') bindCeremony();
+    else if (act === 'editr') rewardSheet(S.rewards.find((r) => r.id === id));
+    else if (act === 'buy') buy(id, t);
+    else if (act === 'equip') { S.player.title = t.dataset.t; save(); renderAll(); toast(`Title equipped: ${esc(t.dataset.t)}`, 'gold'); haptic(); }
+    else if (act === 'titlehint') toast(`Locked — ${esc(t.dataset.t)}`);
+    else if (act === 'settings') settingsSheet();
+    else if (act === 'tab') go(t.dataset.tab);
+    else if (act === 'alloc') alloc(t.dataset.s, t);
+  });
+  $('#fab').addEventListener('click', () => {
+    sfx.tap(); haptic();
+    if (currentTab === 'quests') questSheet(); else if (currentTab === 'gates') gateSheet(); else if (currentTab === 'shop') rewardSheet();
+  });
+
+  function alloc(s, btn) {
+    if (S.player.pts <= 0) return;
+    S.player.pts--; S.player.alloc[s]++; save();
+    const c = centerOf(btn); burst(c[0], c[1], STAT_C[s], 18); floatText(c[0], c[1] - 20, `${s} +1`, STAT_C[s]);
+    sfx.stat(); haptic();
+    renderStatus();
+    const v = $(`[data-stat=${s}]`); if (v) { v.classList.add('pop'); }
+  }
+  function buy(id, btn) {
+    const r = S.rewards.find((x) => x.id === id); if (!r) return;
+    if (S.player.gold < r.cost) { toast('Not enough gold', 'red'); return; }
+    S.player.gold -= r.cost; S.stats.purchases++;
+    log(`Reward claimed: <b>${esc(r.name)}</b> (-${r.cost}G)`);
+    const c = centerOf(btn); burst(c[0], c[1], '#ffcc4d', 36); floatText(c[0], c[1] - 18, `-${r.cost}G`, '#ffcc4d');
+    sfx.coin(); haptic(2); save(); checkTitles();
+    setTimeout(() => {
+      openOverlay(`${head('PURCHASE COMPLETE', '', '◈')}<div class="ov-body"><div class="ov-big" style="font-size:24px;color:var(--gold);text-shadow:0 0 18px rgba(255,204,77,.6)">${esc(r.name)}</div><div class="ov-sub">You earned this. Go enjoy it.</div><button class="btn gold block" data-ov="ok">Confirm</button></div>`, 'gold');
+      ov.querySelector('[data-ov=ok]').onclick = closeOverlay;
+    }, 250);
+    renderShop(); renderStatus();
+  }
+
+  /* ---------------- awakening (onboarding) ---------------- */
+  function awaken() {
+    const aw = $('#awaken'); aw.classList.remove('hide'); document.body.classList.add('awakening');
+    let paths = new Set(), picks = new Map(), rewards = new Set([0, 1, 3]);
+    aw.innerHTML = `
+      <div class="step on" data-step="0"><div class="boot" id="boot"></div><div id="notice"></div></div>
+      <div class="step" data-step="1"><div class="sys sys-in">${head('REGISTRATION')}
+        <div class="ov-sub" style="text-align:left">State your designation, Player.</div>
+        <div class="field"><input class="inp" id="a-name" maxlength="24" placeholder="Your name" autocomplete="off"></div>
+        <button class="btn block" data-next="2">Confirm</button></div></div>
+      <div class="step" data-step="2"><div class="sys sys-in">${head('SELECT YOUR PATHS', 'PICK 1+')}
+        <div class="ov-sub" style="text-align:left">Where do you want to grow? The System will propose quests for each path.</div>
+        <div class="pathgrid">${Object.entries(PATHS).map(([k, p]) => `<button class="path" data-path="${k}" style="--c:${STAT_C[p.stat]}"><div class="pt"><span class="g">${A.glyph(p.stat, 16)}</span>${p.n}</div><div class="pd">${p.d}</div></button>`).join('')}</div>
+        <div style="height:14px"></div><button class="btn block" data-next="3">Continue</button></div></div>
+      <div class="step" data-step="3"><div class="sys sys-in">${head('DAILY QUESTS', '<span id="a-qc"></span>')}
+        <div class="ov-sub" style="text-align:left">These repeat every day. Start small — 3 to 5 is ideal. You can change them anytime.</div>
+        <div id="a-quests"></div>
+        <div style="height:6px"></div><button class="btn block" data-next="4">Continue</button></div></div>
+      <div class="step" data-step="4"><div class="sys sys-in gold">${head('REWARDS', '', '◈')}
+        <div class="ov-sub" style="text-align:left">Quests earn gold. Spend it on real rewards. Pick a few to start:</div>
+        <div id="a-rewards">${STARTER_REWARDS.map(([n, c], i) => `<button class="pick ${rewards.has(i) ? 'on' : ''}" data-rw="${i}" style="--c:var(--gold)"><span class="ck"></span><span class="pn">${n}</span><span class="pm">${c}G</span></button>`).join('')}</div>
+        <div style="height:6px"></div><button class="btn gold block" data-next="5">Awaken</button></div></div>
+      <div class="steps-dots" id="a-dots">${[1, 2, 3, 4].map((i) => `<i data-d="${i}"></i>`).join('')}</div>`;
+
+    const boot = $('#boot');
+    const lines = ['> establishing link…', '> scanning host…… compatible', '> mana signature: dormant', '> potential: <span style="color:#fff">unmeasured</span>', '> conditions met.'];
+    let li = 0;
+    const typeLine = () => {
+      if (li >= lines.length) { setTimeout(showNotice, 300); return; }
+      boot.innerHTML = lines.slice(0, li + 1).join('<br>') + ' <span class="caret"></span>';
+      if (AC) tone(1200 + li * 120, 0, 0.03, 'square', 0.02); li++;
+      setTimeout(typeLine, 380 + Math.random() * 260);
+    };
+    setTimeout(typeLine, 500);
+    function showNotice() {
+      $('#notice').innerHTML = `<div class="sys sys-in" style="margin-top:18px">${head('NOTICE')}
+        <div style="line-height:1.6;margin-bottom:16px">You have been selected as a <b style="color:var(--cyan)">Player</b>.<br><br>The System will assign daily quests, open gates for your goals, and reward every step of growth. Neglect will be penalized.<br><br>Do you accept?</div>
+        <div class="row"><button class="btn ghost" id="a-no">Decline</button><button class="btn" id="a-yes">Accept</button></div></div>`;
+      sfx.open(); haptic();
+      $('#a-yes').onclick = () => { ac(); sfx.check(); haptic(); step(1); setTimeout(() => $('#a-name').focus(), 400); };
+      $('#a-no').onclick = () => { ac(); sfx.warn(); haptic(3); shake($('#notice')); const n = $('#a-no'); n.textContent = 'Not an option'; n.style.color = 'var(--red)'; };
+    }
+    function step(n) {
+      $$('.step', aw).forEach((s) => s.classList.toggle('on', +s.dataset.step === n));
+      $$('#a-dots i').forEach((d) => d.classList.toggle('on', +d.dataset.d <= n));
+      aw.scrollTop = 0;
+      if (n === 3) buildPicks();
+    }
+    function buildPicks() {
+      const list = [...paths].flatMap((p) => PATHS[p].q.map((q, i) => ({ key: p + i, q, def: i < 2 })));
+      if (![...picks.keys()].some((k) => list.find((l) => l.key === k))) list.forEach((l) => l.def && picks.set(l.key, l.q));
+      $('#a-quests').innerHTML = list.map((l) => `<button class="pick ${picks.has(l.key) ? 'on' : ''}" data-pk="${l.key}" style="--c:${STAT_C[l.q[1]]}"><span class="ck"></span><span class="pn">${l.q[0]}</span><span class="pm">${l.q[1]} ${'◆'.repeat(l.q[2])}</span></button>`).join('');
+      $$('[data-pk]', aw).forEach((b) => b.onclick = () => {
+        const l = list.find((x) => x.key === b.dataset.pk);
+        if (picks.has(l.key)) picks.delete(l.key); else picks.set(l.key, l.q);
+        b.classList.toggle('on'); sfx.tap(); haptic(); cnt();
+      });
+      const cnt = () => ($('#a-qc').textContent = `${picks.size} SELECTED`); cnt();
+    }
+    aw.addEventListener('click', (e) => {
+      const p = e.target.closest('[data-path]');
+      if (p) { const k = p.dataset.path; paths.has(k) ? paths.delete(k) : paths.add(k); p.classList.toggle('on'); sfx.tap(); haptic(); return; }
+      const rw = e.target.closest('[data-rw]');
+      if (rw) { const i = +rw.dataset.rw; rewards.has(i) ? rewards.delete(i) : rewards.add(i); rw.classList.toggle('on'); sfx.tap(); haptic(); return; }
+      const nx = e.target.closest('[data-next]'); if (!nx) return;
+      const n = +nx.dataset.next;
+      if (n === 2 && !$('#a-name').value.trim()) { shake($('#a-name')); sfx.warn(); return; }
+      if (n === 3 && !paths.size) { toast('Choose at least one path', 'red'); sfx.warn(); return; }
+      if (n === 4 && !picks.size) { toast('Pick at least one quest', 'red'); sfx.warn(); return; }
+      sfx.check(); haptic();
+      if (n === 5) return finishAwaken();
+      step(n);
+    });
+    function finishAwaken() {
+      const t = today();
+      S.player.name = $('#a-name').value.trim();
+      S.quests = [...picks.values()].map(([name, stat, diff]) => ({ id: rid(), name, stat, diff, days: [0, 1, 2, 3, 4, 5, 6], created: t, done: {}, award: {} }));
+      S.rewards = [...rewards].map((i) => ({ id: rid(), name: STARTER_REWARDS[i][0], cost: STARTER_REWARDS[i][1] }));
+      S.gates = [{ id: rid(), name: 'Write down 3 goals for this month', rank: 'E', stat: 'WIL', due: t, created: t, cleared: null, seed: (Math.random() * 2 ** 31) | 0 }];
+      S.awakened = true; S.created = t; S.lastDay = t;
+      log(`Player <b>${esc(S.player.name)}</b> has awakened`);
+      save();
+      const pil = document.createElement('div'); pil.className = 'pillar'; pil.innerHTML = '<i></i>'; document.body.appendChild(pil);
+      sfx.level(); haptic(3);
+      setTimeout(() => { flash(); aw.classList.add('hide'); document.body.classList.remove('awakening'); renderAll(); go('status'); burst(MW / 2, MH / 2, '#4fd8ff', 120, 2.2); }, 900);
+      setTimeout(() => { pil.remove(); rankCeremony('E'); }, 1700);
+    }
+  }
+
+  /* ---------------- boot ---------------- */
+  sizeCanvases();
+  addEventListener('resize', sizeCanvases);
+  requestAnimationFrame(manaLoop);
+  if (!S.awakened) { renderAll(); go('status'); awaken(); }
+  else {
+    rollover(); renderAll(); go('status');
+    if (S.pending.length) bindCeremony();
+    checkTitles();
+  }
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.__NO_SW__) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  // debug hook for testing
+  window.__SYS__ = { get S() { return S; }, save, renderAll, gain, go };
+})();
